@@ -275,6 +275,58 @@ func TestALBGenerateValidateJWKS(t *testing.T) {
 	}
 }
 
+func TestALBGenerateFor(t *testing.T) {
+	a := albSigner(t, "signing-key")
+	keys, err := a.JWKS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := NewALBVerifier(ALBVerifierConfig{Issuer: "issuer", JWKS: keys})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Truncate(time.Second).Add(20*time.Second + 987*time.Millisecond)
+	for _, limit := range []time.Time{deadline, deadline.Add(2 * a.ttl)} {
+		encoded, claims, err := a.GenerateFor("user", []string{"read", "write"}, "app", "session", limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantExp := limit.Truncate(time.Second)
+		if limit != deadline {
+			wantExp = claims.IssuedAt.Add(a.ttl)
+		}
+		body, err := base64.RawURLEncoding.DecodeString(strings.Split(encoded, ".")[1])
+		var payload map[string]any
+		if err != nil || json.Unmarshal(body, &payload) != nil || payload["aud"] != "app" || payload["sid"] != "session" || payload["exp"] != float64(wantExp.Unix()) {
+			t.Fatalf("unexpected payload %s (%v)", body, err)
+		}
+		for _, validate := range []func(string) (ALBClaims, error){a.Validate, v.Validate} {
+			got, err := validate(encoded)
+			if err != nil || got.SessionID != "session" || !reflect.DeepEqual(got.Audience, jwt.ClaimStrings{"app"}) || got.Subject != "user" || got.Scope != "read write" || got.ID != claims.ID || !got.ExpiresAt.Equal(wantExp) {
+				t.Fatalf("validated claims = %+v, err = %v", got, err)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		sub, aud, sid string
+		end           time.Time
+	}{
+		{"", "app", "session", deadline}, {"user", "", "session", deadline}, {"user", "app", "", deadline},
+		{"user", "app", "session", time.Time{}}, {"user", "app", "session", time.Now().Add(-time.Second)},
+		{"user", "app", "session", time.Now().Truncate(time.Second).Add(time.Second - time.Nanosecond)},
+	} {
+		if tok, _, err := a.GenerateFor(tc.sub, nil, tc.aud, tc.sid, tc.end); err == nil || tok != "" {
+			t.Errorf("accepted invalid input %+v", tc)
+		}
+	}
+	original := readRandom
+	t.Cleanup(func() { readRandom = original })
+	readRandom = func([]byte) (int, error) { return 0, errors.New("random source failed") }
+	if _, _, err := a.GenerateFor("user", nil, "app", "session", deadline); err == nil {
+		t.Fatal("expected random ID error")
+	}
+}
+
 func TestALBGenerateWithKeyID(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -314,7 +366,7 @@ func TestALBGenerateWithKeyID(t *testing.T) {
 	if !hasExpiresAt || !hasIssuedAt || expiresAt-issuedAt != 86400 {
 		t.Fatalf("unexpected token lifetime: exp=%v iat=%v, want 86400 seconds", payload["exp"], payload["iat"])
 	}
-	for _, name := range []string{"aud", "tenant_id", "customer_id"} {
+	for _, name := range []string{"aud", "sid", "tenant_id", "customer_id"} {
 		if _, ok := payload[name]; ok {
 			t.Errorf("unexpected %s claim: %v", name, payload[name])
 		}
