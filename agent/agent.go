@@ -2,10 +2,11 @@
 // drives a model, dispatches its tool calls, feeds results back, and
 // repeats until the model answers or a limit is hit.
 //
-// The core depends only on interfaces. Model providers, tool sources (for
-// example MCP servers) and memory stores are adapters in sibling modules,
-// so projects differ in prompt, tools and policy — never in loop
-// mechanics, logging or safety plumbing.
+// The core depends only on interfaces. Model providers and memory stores
+// are adapters in sibling modules, and MCP tool sources are adapted by the
+// agent/mcp subpackage, so projects differ in prompt, tools and policy —
+// never in loop mechanics, logging or safety plumbing. Importing this
+// package alone does not pull in the MCP client or SDK.
 //
 // Logging follows the other modules: uppercase AGENT_* scopes through
 // github.com/kelchy/go-lib/log.
