@@ -1,4 +1,4 @@
-//v0.1.1
+//v0.1.2
 module github.com/kelchy/go-lib/mcp/server
 
 require (
