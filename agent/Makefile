@@ -10,5 +10,5 @@ lint: ${GOPATH}/bin/golangci-lint
 	${GOPATH}/bin/golangci-lint run ./...
 
 test: lint
-	go test -coverprofile coverage.out .
+	go test -coverprofile coverage.out . ./mcp
 	go tool cover -func=coverage.out

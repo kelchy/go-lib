@@ -54,3 +54,7 @@ researchTool := agent.AsTool("research", "research a topic", childHarness)
 - A tool is any implementation of `agent.Tool`; `agent.FuncTool` adapts a
   function. A model is any implementation of `agent.Model`; provider
   adapters live in sibling modules.
+- MCP tools: the `agent/mcp` package, part of this module, adapts an
+  mcp/client session's tools into `agent.Tool` values and can initialise a
+  harness with them in one call. Import it only in projects that want MCP
+  tools; see `mcp/README.md`.
