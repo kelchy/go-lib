@@ -1,0 +1,50 @@
+name: go-publish-agent
+on:
+  pull_request:
+    # Run after a pull request targeting this module's release branch is closed.
+    branches:
+      - agent/*
+    types:
+      - closed
+    paths:
+      - agent/go.mod
+jobs:
+  go-publish:
+    name: go-publish-agent
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v3
+      with:
+        fetch-depth: 2
+    - name: Get version
+      run: |
+        VERSION=$(sed -n '1s|^//v||p' agent/go.mod)
+        if [ -z "$VERSION" ]; then
+          echo "Unable to read a version from agent/go.mod. Expected its first line to be //v<version>."
+          exit 1
+        fi
+        echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+    - name: Set up Go
+      uses: actions/setup-go@v3
+      with:
+        go-version: '^1.26.0'
+        cache: true
+        cache-dependency-path: agent/go.sum
+
+    - name: Test
+      run: make test-agent
+
+    - name: Create a GitHub release
+      uses: actions/create-release@v1
+      with:
+        tag_name: agent/v${{ env.VERSION }}
+        release_name: Release agent/v${{ env.VERSION }}
+        body: |
+          Release: agent/v${{ env.VERSION }}
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+

@@ -1,0 +1,479 @@
+// Package agent provides a standard agentic harness: the run loop that
+// drives a model, dispatches its tool calls, feeds results back, and
+// repeats until the model answers or a limit is hit.
+//
+// The core depends only on interfaces. Model providers, tool sources (for
+// example MCP servers) and memory stores are adapters in sibling modules,
+// so projects differ in prompt, tools and policy — never in loop
+// mechanics, logging or safety plumbing.
+//
+// Logging follows the other modules: uppercase AGENT_* scopes through
+// github.com/kelchy/go-lib/log.
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kelchy/go-lib/log"
+)
+
+// Role of a message in a conversation.
+type Role string
+
+const (
+	RoleSystem    Role = "system"
+	RoleUser      Role = "user"
+	RoleAssistant Role = "assistant"
+	RoleTool      Role = "tool"
+)
+
+// ToolCall is a model-requested tool invocation.
+type ToolCall struct {
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments,omitempty"`
+}
+
+// Message is one conversation turn. Tool results use RoleTool with
+// ToolCallID set to the call they answer; IsError marks a failed tool.
+type Message struct {
+	Role       Role       `json:"role"`
+	Content    string     `json:"content,omitempty"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
+	IsError    bool       `json:"is_error,omitempty"`
+}
+
+// ToolSpec describes a tool to the model. Schema is a JSON Schema object.
+type ToolSpec struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	Schema      json.RawMessage `json:"schema,omitempty"`
+}
+
+// Request is one model invocation.
+type Request struct {
+	System   string
+	Messages []Message
+	Tools    []ToolSpec
+}
+
+// Usage counts tokens for one or more model invocations.
+type Usage struct {
+	InputTokens  int `json:"input_tokens"`
+	OutputTokens int `json:"output_tokens"`
+}
+
+// Response is one model reply.
+type Response struct {
+	Message    Message
+	Usage      Usage
+	StopReason string
+}
+
+// Model is implemented by provider adapters.
+type Model interface {
+	Complete(ctx context.Context, req Request) (Response, error)
+}
+
+// Tool is a callable capability. Call returns result text (JSON or plain);
+// an error is fed back to the model as a failed tool result, not fatal.
+type Tool interface {
+	Name() string
+	Description() string
+	Schema() json.RawMessage
+	Call(ctx context.Context, arguments json.RawMessage) (string, error)
+}
+
+// FuncTool adapts a function to Tool.
+type FuncTool struct {
+	ToolName        string
+	ToolDescription string
+	ToolSchema      json.RawMessage
+	Fn              func(ctx context.Context, arguments json.RawMessage) (string, error)
+}
+
+func (t FuncTool) Name() string            { return t.ToolName }
+func (t FuncTool) Description() string     { return t.ToolDescription }
+func (t FuncTool) Schema() json.RawMessage { return t.ToolSchema }
+func (t FuncTool) Call(ctx context.Context, arguments json.RawMessage) (string, error) {
+	return t.Fn(ctx, arguments)
+}
+
+// Memory stores conversation history per session.
+type Memory interface {
+	Load(ctx context.Context, sessionID string) ([]Message, error)
+	Save(ctx context.Context, sessionID string, messages []Message) error
+}
+
+// InMemoryMemory is a process-local Memory, for tests and CLI use.
+type InMemoryMemory struct {
+	mu       sync.Mutex
+	sessions map[string][]Message
+}
+
+// NewInMemoryMemory creates an empty in-memory store.
+func NewInMemoryMemory() *InMemoryMemory {
+	return &InMemoryMemory{sessions: map[string][]Message{}}
+}
+
+func (m *InMemoryMemory) Load(_ context.Context, sessionID string) ([]Message, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]Message(nil), m.sessions[sessionID]...), nil
+}
+
+func (m *InMemoryMemory) Save(_ context.Context, sessionID string, messages []Message) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sessions[sessionID] = append([]Message(nil), messages...)
+	return nil
+}
+
+// ApprovalFunc decides whether a tool call may run. Returning false feeds
+// a denial back to the model; an error aborts the run.
+type ApprovalFunc func(ctx context.Context, call ToolCall) (bool, error)
+
+// Compactor shrinks history before a model call, for example by
+// summarising older turns when the context window fills.
+type Compactor func(ctx context.Context, messages []Message) ([]Message, error)
+
+// Hooks observe a run. All fields are optional.
+type Hooks struct {
+	OnModelStart func(ctx context.Context, step int, req Request)
+	OnModelEnd   func(ctx context.Context, step int, resp Response, err error)
+	OnToolStart  func(ctx context.Context, call ToolCall)
+	OnToolEnd    func(ctx context.Context, call ToolCall, result string, err error)
+}
+
+// ErrMaxSteps is returned when a run hits the step limit without a final
+// answer. The partial Result is still returned.
+var ErrMaxSteps = errors.New("agent: max steps exceeded")
+
+// Result is the outcome of a run.
+type Result struct {
+	Text      string
+	Messages  []Message
+	Steps     int
+	Usage     Usage
+	ToolCalls []ToolCall
+}
+
+// Harness is an initialized agent.
+type Harness struct {
+	model        Model
+	system       string
+	tools        map[string]Tool
+	toolSpecs    []ToolSpec
+	maxSteps     int
+	toolTimeout  time.Duration
+	approval     ApprovalFunc
+	hooks        Hooks
+	memory       Memory
+	compactor    Compactor
+	compactAfter int
+	log          log.Log
+}
+
+type config struct {
+	system       string
+	tools        []Tool
+	maxSteps     int
+	toolTimeout  time.Duration
+	approval     ApprovalFunc
+	hooks        Hooks
+	memory       Memory
+	compactor    Compactor
+	compactAfter int
+	logType      string
+	err          error
+}
+
+// Option configures a Harness at construction.
+type Option func(*config)
+
+// WithSystemPrompt sets the system prompt.
+func WithSystemPrompt(prompt string) Option {
+	return func(c *config) { c.system = prompt }
+}
+
+// WithInstructionsFile loads the system prompt from a file (for example a
+// project's AGENTS.md) at construction.
+func WithInstructionsFile(path string) Option {
+	return func(c *config) {
+		content, err := os.ReadFile(path)
+		if err != nil {
+			c.err = err
+			return
+		}
+		c.system = string(content)
+	}
+}
+
+// WithTools registers tools the model may call.
+func WithTools(tools ...Tool) Option {
+	return func(c *config) { c.tools = append(c.tools, tools...) }
+}
+
+// WithMaxSteps caps model invocations per run (default 25).
+func WithMaxSteps(maxSteps int) Option {
+	return func(c *config) { c.maxSteps = maxSteps }
+}
+
+// WithToolTimeout caps each tool call (default no timeout).
+func WithToolTimeout(timeout time.Duration) Option {
+	return func(c *config) { c.toolTimeout = timeout }
+}
+
+// WithApproval sets the tool approval policy.
+func WithApproval(approval ApprovalFunc) Option {
+	return func(c *config) { c.approval = approval }
+}
+
+// WithHooks sets run observers.
+func WithHooks(hooks Hooks) Option {
+	return func(c *config) { c.hooks = hooks }
+}
+
+// WithMemory sets the session history store.
+func WithMemory(memory Memory) Option {
+	return func(c *config) { c.memory = memory }
+}
+
+// WithCompactor shrinks history with compactor once it exceeds after
+// messages, before each model call.
+func WithCompactor(after int, compactor Compactor) Option {
+	return func(c *config) {
+		c.compactAfter = after
+		c.compactor = compactor
+	}
+}
+
+// WithLogger changes the logger mode.
+func WithLogger(logType string) Option {
+	return func(c *config) { c.logType = logType }
+}
+
+// New - constructor function to initialize a harness
+func New(model Model, opts ...Option) (*Harness, error) {
+	cfg := config{maxSteps: 25}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	l, err := log.New(cfg.logType)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.err != nil {
+		l.Error("AGENT_NEW", cfg.err)
+		return nil, cfg.err
+	}
+	if model == nil {
+		err = errors.New("agent model must not be nil")
+		l.Error("AGENT_NEW", err)
+		return nil, err
+	}
+	if cfg.maxSteps <= 0 {
+		err = errors.New("agent max steps must be positive")
+		l.Error("AGENT_NEW", err)
+		return nil, err
+	}
+	if cfg.toolTimeout < 0 {
+		err = errors.New("agent tool timeout must not be negative")
+		l.Error("AGENT_NEW", err)
+		return nil, err
+	}
+	tools := map[string]Tool{}
+	var specs []ToolSpec
+	for _, tool := range cfg.tools {
+		if tool == nil || strings.TrimSpace(tool.Name()) == "" {
+			err = errors.New("agent tool must have a name")
+			l.Error("AGENT_NEW", err)
+			return nil, err
+		}
+		if _, exists := tools[tool.Name()]; exists {
+			err = fmt.Errorf("agent tool %q registered twice", tool.Name())
+			l.Error("AGENT_NEW", err)
+			return nil, err
+		}
+		tools[tool.Name()] = tool
+		specs = append(specs, ToolSpec{Name: tool.Name(), Description: tool.Description(), Schema: tool.Schema()})
+	}
+	return &Harness{
+		model: model, system: cfg.system, tools: tools, toolSpecs: specs,
+		maxSteps: cfg.maxSteps, toolTimeout: cfg.toolTimeout,
+		approval: cfg.approval, hooks: cfg.hooks, memory: cfg.memory,
+		compactor: cfg.compactor, compactAfter: cfg.compactAfter, log: l,
+	}, nil
+}
+
+// Run runs one input to completion. ctx can be nil.
+func (h *Harness) Run(ctx context.Context, input string) (Result, error) {
+	return h.RunSession(ctx, "", input)
+}
+
+// RunSession runs one input in a session, loading and saving history
+// through Memory when configured and sessionID is non-empty. ctx can be nil.
+func (h *Harness) RunSession(ctx context.Context, sessionID, input string) (Result, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var messages []Message
+	if h.memory != nil && sessionID != "" {
+		loaded, err := h.memory.Load(ctx, sessionID)
+		if err != nil {
+			h.log.Error("AGENT_MEMORY_LOAD", err)
+			return Result{}, err
+		}
+		messages = loaded
+	}
+	messages = append(messages, Message{Role: RoleUser, Content: input})
+
+	var result Result
+	for step := 1; step <= h.maxSteps; step++ {
+		if h.compactor != nil && len(messages) > h.compactAfter {
+			compacted, err := h.compactor(ctx, messages)
+			if err != nil {
+				h.log.Error("AGENT_COMPACT", err)
+				result.Messages = messages
+				return result, err
+			}
+			messages = compacted
+		}
+		req := Request{System: h.system, Messages: messages, Tools: h.toolSpecs}
+		if h.hooks.OnModelStart != nil {
+			h.hooks.OnModelStart(ctx, step, req)
+		}
+		resp, err := h.model.Complete(ctx, req)
+		if h.hooks.OnModelEnd != nil {
+			h.hooks.OnModelEnd(ctx, step, resp, err)
+		}
+		if err != nil {
+			h.log.Error("AGENT_MODEL", err)
+			result.Messages = messages
+			return result, err
+		}
+		result.Steps = step
+		result.Usage.InputTokens += resp.Usage.InputTokens
+		result.Usage.OutputTokens += resp.Usage.OutputTokens
+		resp.Message.Role = RoleAssistant
+		messages = append(messages, resp.Message)
+		h.log.Out("AGENT_STEP", fmt.Sprintf("step %d tokens in=%d out=%d tool_calls=%d",
+			step, resp.Usage.InputTokens, resp.Usage.OutputTokens, len(resp.Message.ToolCalls)))
+
+		if len(resp.Message.ToolCalls) == 0 {
+			result.Text = resp.Message.Content
+			result.Messages = messages
+			if err := h.save(ctx, sessionID, messages); err != nil {
+				return result, err
+			}
+			return result, nil
+		}
+		for _, call := range resp.Message.ToolCalls {
+			result.ToolCalls = append(result.ToolCalls, call)
+			messages = append(messages, h.callTool(ctx, call))
+		}
+	}
+	result.Messages = messages
+	h.log.Error("AGENT_RUN", ErrMaxSteps)
+	return result, ErrMaxSteps
+}
+
+func (h *Harness) save(ctx context.Context, sessionID string, messages []Message) error {
+	if h.memory == nil || sessionID == "" {
+		return nil
+	}
+	if err := h.memory.Save(ctx, sessionID, messages); err != nil {
+		h.log.Error("AGENT_MEMORY_SAVE", err)
+		return err
+	}
+	return nil
+}
+
+func (h *Harness) callTool(ctx context.Context, call ToolCall) Message {
+	tool, exists := h.tools[call.Name]
+	if !exists {
+		return Message{Role: RoleTool, ToolCallID: call.ID, IsError: true,
+			Content: fmt.Sprintf("unknown tool %q", call.Name)}
+	}
+	if h.approval != nil {
+		approved, err := h.approval(ctx, call)
+		if err != nil {
+			h.log.Error("AGENT_APPROVAL", err)
+			return Message{Role: RoleTool, ToolCallID: call.ID, IsError: true,
+				Content: "approval failed: " + err.Error()}
+		}
+		if !approved {
+			h.log.Out("AGENT_TOOL_DENIED", call.Name)
+			return Message{Role: RoleTool, ToolCallID: call.ID, IsError: true,
+				Content: "tool call denied by policy"}
+		}
+	}
+	if h.hooks.OnToolStart != nil {
+		h.hooks.OnToolStart(ctx, call)
+	}
+	toolCtx := ctx
+	var cancel context.CancelFunc
+	if h.toolTimeout > 0 {
+		toolCtx, cancel = context.WithTimeout(ctx, h.toolTimeout)
+		defer cancel()
+	}
+	output, err := tool.Call(toolCtx, call.Arguments)
+	if h.hooks.OnToolEnd != nil {
+		h.hooks.OnToolEnd(ctx, call, output, err)
+	}
+	if err != nil {
+		h.log.Error("AGENT_TOOL", err)
+		return Message{Role: RoleTool, ToolCallID: call.ID, IsError: true, Content: err.Error()}
+	}
+	return Message{Role: RoleTool, ToolCallID: call.ID, Content: output}
+}
+
+// RunInto runs one input and decodes the final answer as JSON into out.
+// ctx can be nil.
+func (h *Harness) RunInto(ctx context.Context, input string, out interface{}) error {
+	if out == nil {
+		err := errors.New("agent out must be a non-nil pointer")
+		h.log.Error("AGENT_RUN", err)
+		return err
+	}
+	result, err := h.Run(ctx, input)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal([]byte(result.Text), out); err != nil {
+		h.log.Error("AGENT_RUN", err)
+		return err
+	}
+	return nil
+}
+
+// AsTool wraps a harness as a tool, so agents compose as subagents. The
+// tool input is {"input": "..."} and the output is the final answer text.
+func AsTool(name, description string, harness *Harness) Tool {
+	return FuncTool{
+		ToolName:        name,
+		ToolDescription: description,
+		ToolSchema:      json.RawMessage(`{"type":"object","properties":{"input":{"type":"string"}},"required":["input"]}`),
+		Fn: func(ctx context.Context, arguments json.RawMessage) (string, error) {
+			var in struct {
+				Input string `json:"input"`
+			}
+			if err := json.Unmarshal(arguments, &in); err != nil {
+				return "", err
+			}
+			result, err := harness.Run(ctx, in.Input)
+			if err != nil {
+				return "", err
+			}
+			return result.Text, nil
+		},
+	}
+}
