@@ -1,4 +1,4 @@
-iname: go-publish-mcp-server
+name: go-publish-mcp-server
 on:
   pull_request:
     # Run after a pull request targeting this module's release branch is closed.
