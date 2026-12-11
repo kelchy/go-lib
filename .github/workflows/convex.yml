@@ -1,0 +1,49 @@
+name: go-publish-convex
+on:
+  pull_request:
+    # Run after a pull request targeting this module's release branch is closed.
+    branches:
+      - convex/*
+    types:
+      - closed
+    paths:
+      - convex/go.mod
+jobs:
+  go-publish:
+    name: go-publish-convex
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v3
+      with:
+        fetch-depth: 2
+    - name: Get version
+      run: |
+        VERSION=$(sed -n '1s|^//v||p' convex/go.mod)
+        if [ -z "$VERSION" ]; then
+          echo "Unable to read a version from convex/go.mod. Expected its first line to be //v<version>."
+          exit 1
+        fi
+        echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+    - name: Set up Go
+      uses: actions/setup-go@v3
+      with:
+        go-version: '^1.26.0'
+        cache: true
+        cache-dependency-path: convex/go.sum
+
+    - name: Test
+      run: make test-convex
+
+    - name: Create a GitHub release
+      uses: actions/create-release@v1
+      with:
+        tag_name: convex/v${{ env.VERSION }}
+        release_name: Release convex/v${{ env.VERSION }}
+        body: |
+          Release: convex/v${{ env.VERSION }}
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
