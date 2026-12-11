@@ -2,7 +2,7 @@ SHELL := /bin/bash
 
 .PHONY:
 
-DIR = log redis http convex
+DIR = log redis http convex mcp
 
 test-%:
 	$(MAKE) GOPATH=$${PWD} test -C $* SUB=${SUB}
