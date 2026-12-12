@@ -58,3 +58,23 @@ researchTool := agent.AsTool("research", "research a topic", childHarness)
   mcp/client session's tools into `agent.Tool` values and can initialise a
   harness with them in one call. Import it only in projects that want MCP
   tools; see `mcp/README.md`.
+- Observability: plug an observer in and the harness emits `invoke_agent`,
+  `chat` and `execute_tool` spans plus token/duration metrics, following
+  the OpenTelemetry GenAI semantic conventions. The otel module's
+  singleton implements `common.Observer`; without one, nothing is emitted
+  and no OpenTelemetry code is imported
+```
+obs, e := otel.NewWithOptions(ctx, endpoint,
+        otel.WithServiceName("support-agent"),
+        otel.WithHeaders(map[string]string{"Authorization": "Basic ..."}),
+)
+defer obs.Shutdown(ctx)
+harness, e := agent.New(model,
+        agent.WithObserver(obs),
+        agent.WithAgentName("support"),
+        agent.WithModelProvider("anthropic"),
+        agent.WithModelName("..."),
+)
+```
+  Content capture (prompts, tool arguments/results) is off by default;
+  `agent.WithCaptureContent(true)` opts in, with truncation.
