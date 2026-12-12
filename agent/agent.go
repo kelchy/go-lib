@@ -9,7 +9,10 @@
 // package alone does not pull in the MCP client or SDK.
 //
 // Logging follows the other modules: uppercase AGENT_* scopes through
-// github.com/kelchy/go-lib/log.
+// github.com/kelchy/go-lib/log. Observability is opt-in through
+// WithObserver: plug in the otel singleton (or any common.Observer) and
+// the harness emits invoke_agent, chat and execute_tool spans plus token
+// and duration metrics; without one it emits nothing.
 package agent
 
 import (
@@ -22,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kelchy/go-lib/common"
 	"github.com/kelchy/go-lib/log"
 )
 
@@ -180,6 +184,11 @@ type Harness struct {
 	memory       Memory
 	compactor    Compactor
 	compactAfter int
+	observer     common.Observer
+	agentName    string
+	provider     string
+	modelName    string
+	capture      bool
 	log          log.Log
 }
 
@@ -193,6 +202,11 @@ type config struct {
 	memory       Memory
 	compactor    Compactor
 	compactAfter int
+	observer     common.Observer
+	agentName    string
+	provider     string
+	modelName    string
+	capture      bool
 	logType      string
 	err          error
 }
@@ -257,6 +271,38 @@ func WithCompactor(after int, compactor Compactor) Option {
 	}
 }
 
+// WithObserver plugs in observability: the harness emits invoke_agent,
+// chat and execute_tool spans and token/duration metrics through it. The
+// otel module's singleton implements common.Observer. Nil (the default)
+// emits nothing.
+func WithObserver(observer common.Observer) Option {
+	return func(c *config) { c.observer = observer }
+}
+
+// WithAgentName names the agent on invoke_agent spans
+// (gen_ai.agent.name).
+func WithAgentName(name string) Option {
+	return func(c *config) { c.agentName = name }
+}
+
+// WithModelProvider names the model provider on chat spans
+// (gen_ai.provider.name), for example "anthropic" or "openai".
+func WithModelProvider(provider string) Option {
+	return func(c *config) { c.provider = provider }
+}
+
+// WithModelName names the model on chat spans (gen_ai.request.model).
+func WithModelName(name string) Option {
+	return func(c *config) { c.modelName = name }
+}
+
+// WithCaptureContent records prompts, tool arguments and results on spans.
+// Off by default: content can be sensitive and bulky. Captured values are
+// truncated.
+func WithCaptureContent(capture bool) Option {
+	return func(c *config) { c.capture = capture }
+}
+
 // WithLogger changes the logger mode.
 func WithLogger(logType string) Option {
 	return func(c *config) { c.logType = logType }
@@ -307,11 +353,17 @@ func New(model Model, opts ...Option) (*Harness, error) {
 		tools[tool.Name()] = tool
 		specs = append(specs, ToolSpec{Name: tool.Name(), Description: tool.Description(), Schema: tool.Schema()})
 	}
+	observer := cfg.observer
+	if observer == nil {
+		observer = common.NoopObserver{}
+	}
 	return &Harness{
 		model: model, system: cfg.system, tools: tools, toolSpecs: specs,
 		maxSteps: cfg.maxSteps, toolTimeout: cfg.toolTimeout,
 		approval: cfg.approval, hooks: cfg.hooks, memory: cfg.memory,
-		compactor: cfg.compactor, compactAfter: cfg.compactAfter, log: l,
+		compactor: cfg.compactor, compactAfter: cfg.compactAfter,
+		observer: observer, agentName: cfg.agentName, provider: cfg.provider,
+		modelName: cfg.modelName, capture: cfg.capture, log: l,
 	}, nil
 }
 
@@ -322,44 +374,46 @@ func (h *Harness) Run(ctx context.Context, input string) (Result, error) {
 
 // RunSession runs one input in a session, loading and saving history
 // through Memory when configured and sessionID is non-empty. ctx can be nil.
-func (h *Harness) RunSession(ctx context.Context, sessionID, input string) (Result, error) {
+func (h *Harness) RunSession(ctx context.Context, sessionID, input string) (result Result, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	ctx, span := h.observer.Start(ctx, h.spanName("invoke_agent", h.agentName), h.runAttrs(sessionID, input)...)
+	defer func() {
+		span.SetAttributes(
+			common.IntAttr("agent.steps", result.Steps),
+			common.IntAttr("gen_ai.usage.input_tokens", result.Usage.InputTokens),
+			common.IntAttr("gen_ai.usage.output_tokens", result.Usage.OutputTokens),
+		)
+		if err != nil {
+			span.RecordError(err)
+		}
+		span.End()
+	}()
 	var messages []Message
 	if h.memory != nil && sessionID != "" {
-		loaded, err := h.memory.Load(ctx, sessionID)
-		if err != nil {
-			h.log.Error("AGENT_MEMORY_LOAD", err)
-			return Result{}, err
+		loaded, loadErr := h.load(ctx, sessionID)
+		if loadErr != nil {
+			return Result{}, loadErr
 		}
 		messages = loaded
 	}
 	messages = append(messages, Message{Role: RoleUser, Content: input})
 
-	var result Result
 	for step := 1; step <= h.maxSteps; step++ {
 		if h.compactor != nil && len(messages) > h.compactAfter {
-			compacted, err := h.compactor(ctx, messages)
-			if err != nil {
-				h.log.Error("AGENT_COMPACT", err)
+			compacted, compactErr := h.compact(ctx, messages)
+			if compactErr != nil {
 				result.Messages = messages
-				return result, err
+				return result, compactErr
 			}
 			messages = compacted
 		}
 		req := Request{System: h.system, Messages: messages, Tools: h.toolSpecs}
-		if h.hooks.OnModelStart != nil {
-			h.hooks.OnModelStart(ctx, step, req)
-		}
-		resp, err := h.model.Complete(ctx, req)
-		if h.hooks.OnModelEnd != nil {
-			h.hooks.OnModelEnd(ctx, step, resp, err)
-		}
-		if err != nil {
-			h.log.Error("AGENT_MODEL", err)
+		resp, modelErr := h.callModel(ctx, step, req)
+		if modelErr != nil {
 			result.Messages = messages
-			return result, err
+			return result, modelErr
 		}
 		result.Steps = step
 		result.Usage.InputTokens += resp.Usage.InputTokens
@@ -372,8 +426,8 @@ func (h *Harness) RunSession(ctx context.Context, sessionID, input string) (Resu
 		if len(resp.Message.ToolCalls) == 0 {
 			result.Text = resp.Message.Content
 			result.Messages = messages
-			if err := h.save(ctx, sessionID, messages); err != nil {
-				return result, err
+			if saveErr := h.save(ctx, sessionID, messages); saveErr != nil {
+				return result, saveErr
 			}
 			return result, nil
 		}
@@ -387,11 +441,128 @@ func (h *Harness) RunSession(ctx context.Context, sessionID, input string) (Resu
 	return result, ErrMaxSteps
 }
 
+func (h *Harness) spanName(operation, name string) string {
+	if name == "" {
+		return operation
+	}
+	return operation + " " + name
+}
+
+func (h *Harness) runAttrs(sessionID, input string) []common.Attr {
+	attrs := []common.Attr{common.StringAttr("gen_ai.operation.name", "invoke_agent")}
+	if h.agentName != "" {
+		attrs = append(attrs, common.StringAttr("gen_ai.agent.name", h.agentName))
+	}
+	if sessionID != "" {
+		attrs = append(attrs, common.StringAttr("gen_ai.conversation.id", sessionID))
+	}
+	attrs = append(attrs, h.modelAttrs()...)
+	if h.capture {
+		attrs = append(attrs, common.StringAttr("gen_ai.input.messages", truncate(input)))
+	}
+	return attrs
+}
+
+func (h *Harness) modelAttrs() []common.Attr {
+	var attrs []common.Attr
+	if h.provider != "" {
+		attrs = append(attrs, common.StringAttr("gen_ai.provider.name", h.provider))
+	}
+	if h.modelName != "" {
+		attrs = append(attrs, common.StringAttr("gen_ai.request.model", h.modelName))
+	}
+	return attrs
+}
+
+func truncate(value string) string {
+	const limit = 4096
+	if len(value) <= limit {
+		return value
+	}
+	return value[:limit] + "...[truncated]"
+}
+
+func (h *Harness) load(ctx context.Context, sessionID string) ([]Message, error) {
+	ctx, span := h.observer.Start(ctx, "agent.memory.load",
+		common.StringAttr("gen_ai.conversation.id", sessionID))
+	defer span.End()
+	loaded, err := h.memory.Load(ctx, sessionID)
+	if err != nil {
+		span.RecordError(err)
+		h.log.Error("AGENT_MEMORY_LOAD", err)
+		return nil, err
+	}
+	span.SetAttributes(common.IntAttr("agent.memory.messages", len(loaded)))
+	return loaded, nil
+}
+
+func (h *Harness) compact(ctx context.Context, messages []Message) ([]Message, error) {
+	ctx, span := h.observer.Start(ctx, "agent.compact",
+		common.IntAttr("agent.messages.before", len(messages)))
+	defer span.End()
+	compacted, err := h.compactor(ctx, messages)
+	if err != nil {
+		span.RecordError(err)
+		h.log.Error("AGENT_COMPACT", err)
+		return nil, err
+	}
+	span.SetAttributes(common.IntAttr("agent.messages.after", len(compacted)))
+	return compacted, nil
+}
+
+func (h *Harness) callModel(ctx context.Context, step int, req Request) (Response, error) {
+	attrs := []common.Attr{
+		common.StringAttr(common.SpanKindAttr, "client"),
+		common.StringAttr("gen_ai.operation.name", "chat"),
+		common.IntAttr("agent.step", step),
+	}
+	attrs = append(attrs, h.modelAttrs()...)
+	ctx, span := h.observer.Start(ctx, h.spanName("chat", h.modelName), attrs...)
+	defer span.End()
+	if h.hooks.OnModelStart != nil {
+		h.hooks.OnModelStart(ctx, step, req)
+	}
+	started := time.Now()
+	resp, err := h.model.Complete(ctx, req)
+	duration := time.Since(started).Seconds()
+	if h.hooks.OnModelEnd != nil {
+		h.hooks.OnModelEnd(ctx, step, resp, err)
+	}
+	metricAttrs := append([]common.Attr{common.StringAttr("gen_ai.operation.name", "chat")}, h.modelAttrs()...)
+	h.observer.Histogram(ctx, "gen_ai.client.operation.duration", duration, metricAttrs...)
+	if err != nil {
+		span.RecordError(err)
+		h.log.Error("AGENT_MODEL", err)
+		return resp, err
+	}
+	span.SetAttributes(
+		common.IntAttr("gen_ai.usage.input_tokens", resp.Usage.InputTokens),
+		common.IntAttr("gen_ai.usage.output_tokens", resp.Usage.OutputTokens),
+		common.IntAttr("agent.tool_calls", len(resp.Message.ToolCalls)),
+	)
+	if resp.StopReason != "" {
+		span.SetAttributes(common.Attr{Key: "gen_ai.response.finish_reasons", Value: []string{resp.StopReason}})
+	}
+	if h.capture && resp.Message.Content != "" {
+		span.SetAttributes(common.StringAttr("gen_ai.output.messages", truncate(resp.Message.Content)))
+	}
+	h.observer.Histogram(ctx, "gen_ai.client.token.usage", float64(resp.Usage.InputTokens),
+		append(metricAttrs, common.StringAttr("gen_ai.token.type", "input"))...)
+	h.observer.Histogram(ctx, "gen_ai.client.token.usage", float64(resp.Usage.OutputTokens),
+		append(metricAttrs, common.StringAttr("gen_ai.token.type", "output"))...)
+	return resp, nil
+}
+
 func (h *Harness) save(ctx context.Context, sessionID string, messages []Message) error {
 	if h.memory == nil || sessionID == "" {
 		return nil
 	}
+	ctx, span := h.observer.Start(ctx, "agent.memory.save",
+		common.StringAttr("gen_ai.conversation.id", sessionID),
+		common.IntAttr("agent.memory.messages", len(messages)))
+	defer span.End()
 	if err := h.memory.Save(ctx, sessionID, messages); err != nil {
+		span.RecordError(err)
 		h.log.Error("AGENT_MEMORY_SAVE", err)
 		return err
 	}
@@ -399,19 +570,32 @@ func (h *Harness) save(ctx context.Context, sessionID string, messages []Message
 }
 
 func (h *Harness) callTool(ctx context.Context, call ToolCall) Message {
+	attrs := []common.Attr{
+		common.StringAttr("gen_ai.operation.name", "execute_tool"),
+		common.StringAttr("gen_ai.tool.name", call.Name),
+		common.StringAttr("gen_ai.tool.call.id", call.ID),
+	}
+	if h.capture {
+		attrs = append(attrs, common.StringAttr("gen_ai.tool.call.arguments", truncate(string(call.Arguments))))
+	}
+	ctx, span := h.observer.Start(ctx, h.spanName("execute_tool", call.Name), attrs...)
+	defer span.End()
 	tool, exists := h.tools[call.Name]
 	if !exists {
-		return Message{Role: RoleTool, ToolCallID: call.ID, IsError: true,
-			Content: fmt.Sprintf("unknown tool %q", call.Name)}
+		err := fmt.Errorf("unknown tool %q", call.Name)
+		span.RecordError(err)
+		return Message{Role: RoleTool, ToolCallID: call.ID, IsError: true, Content: err.Error()}
 	}
 	if h.approval != nil {
 		approved, err := h.approval(ctx, call)
 		if err != nil {
+			span.RecordError(err)
 			h.log.Error("AGENT_APPROVAL", err)
 			return Message{Role: RoleTool, ToolCallID: call.ID, IsError: true,
 				Content: "approval failed: " + err.Error()}
 		}
 		if !approved {
+			span.SetAttributes(common.BoolAttr("agent.tool.denied", true))
 			h.log.Out("AGENT_TOOL_DENIED", call.Name)
 			return Message{Role: RoleTool, ToolCallID: call.ID, IsError: true,
 				Content: "tool call denied by policy"}
@@ -431,8 +615,12 @@ func (h *Harness) callTool(ctx context.Context, call ToolCall) Message {
 		h.hooks.OnToolEnd(ctx, call, output, err)
 	}
 	if err != nil {
+		span.RecordError(err)
 		h.log.Error("AGENT_TOOL", err)
 		return Message{Role: RoleTool, ToolCallID: call.ID, IsError: true, Content: err.Error()}
+	}
+	if h.capture {
+		span.SetAttributes(common.StringAttr("gen_ai.tool.call.result", truncate(output)))
 	}
 	return Message{Role: RoleTool, ToolCallID: call.ID, Content: output}
 }
