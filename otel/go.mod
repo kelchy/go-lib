@@ -4,7 +4,7 @@ module github.com/kelchy/go-lib/otel
 go 1.26.0
 
 require (
-	github.com/kelchy/go-lib/common v0.0.2
+	github.com/kelchy/go-lib/common v0.0.3
 	github.com/kelchy/go-lib/log v0.0.10
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp v1.48.0
