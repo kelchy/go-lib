@@ -2,7 +2,7 @@
 module github.com/kelchy/go-lib/agent
 
 require (
-	github.com/kelchy/go-lib/common v0.0.2
+	github.com/kelchy/go-lib/common v0.0.3
 	github.com/kelchy/go-lib/log v0.0.10
 	github.com/kelchy/go-lib/mcp/client v0.1.1
 	github.com/modelcontextprotocol/go-sdk v1.9.1
