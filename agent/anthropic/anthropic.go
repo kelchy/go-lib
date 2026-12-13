@@ -1,10 +1,10 @@
 // Package anthropic is the Anthropic connector for the agent harness: it
 // implements agent.Model over the Anthropic Messages API, so a project
 // plugs Claude into agent.New like any other provider. Provider connectors
-// are separate modules with the same shape — New(apiKey, model, opts...)
-// returning an agent.Model — so projects import only the providers they
-// use, and swapping Anthropic for OpenAI later is a constructor change,
-// not a harness change.
+// are packages inside the agent module with the same shape —
+// New(apiKey, model, opts...) returning an agent.Model — opt-in by import
+// like agent/mcp, so swapping Anthropic for OpenAI later is a constructor
+// change, not a harness change.
 //
 // This is a library, not a server: it owns no transport, session or call
 // state. A voice or chat server composes it with the harness, MCP tools

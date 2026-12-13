@@ -3,9 +3,9 @@ Anthropic provider connector for the agent harness. It implements
 `agent.Model` over the Anthropic Messages API, including tool calls and
 streaming text deltas.
 
-Provider connectors are separate modules with the same shape —
-`New(apiKey, model, opts...)` returning an `agent.Model` — so projects
-import only the providers they use, and swapping providers is a
+Provider connectors are packages inside the agent module with the same
+shape — `New(apiKey, model, opts...)` returning an `agent.Model` —
+opt-in by import like `agent/mcp`, so swapping providers is a
 constructor change, not a harness change. This is a library, not a
 server: it owns no transport, session or call state.
 
