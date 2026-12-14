@@ -79,7 +79,8 @@ harness, e := agent.New(model,
   Content capture (prompts, tool arguments/results) is off by default;
   `agent.WithCaptureContent(true)` opts in, with truncation.
 
-- Choosing a provider: `agent/anthropic` and `agent/openai` have the
+- Choosing a provider: `agent/anthropic`, `agent/openai` and
+  `agent/gemini` have the
   same constructor shape, `New(apiKey, model, opts...)` returning an
   `agent.Model`, so the choice is one line and the harness is identical
   either way. Import only the connector you use; the core package
@@ -91,16 +92,19 @@ harness, e := agent.New(model,
 model, e := anthropic.New("", "claude-sonnet-4-5")
 // or
 model, e := openai.New("", "gpt-5")
+// or
+model, e := gemini.New("", "gemini-3.8-flash")
 
 harness, e := agent.New(model,
         agent.WithSystemPrompt("You are a support agent."),
         agent.WithTools(...),
 )
 ```
-- Using both providers is two harnesses in one program — for example an
-  Anthropic lead agent with an OpenAI subagent as a tool (swap the two
-  to lead with OpenAI). See `example/providers` for a runnable version
-  (`-provider anthropic|openai|both`)
+- Using several providers is several harnesses in one program — pick
+  any subset: the first leads, the rest plug in as subagent tools. See
+  `example/providers` for a runnable version
+  (`-providers anthropic`, `-providers anthropic,openai`,
+  `-providers anthropic,openai,gemini`)
 ```
 child, e := agent.New(openaiModel,
         agent.WithSystemPrompt("You are a research subagent."))
