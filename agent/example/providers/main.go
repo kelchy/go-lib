@@ -1,13 +1,15 @@
 // Command providers shows how a developer chooses a model provider for
-// the agent harness: Anthropic or OpenAI by swapping one constructor
-// line, or both at once by composing two harnesses.
+// the agent harness: Anthropic, OpenAI or Grok by swapping one
+// constructor line, or two at once by composing two harnesses.
 //
 //	go run ./example/providers -provider anthropic "your question"
 //	go run ./example/providers -provider openai "your question"
+//	go run ./example/providers -provider grok "your question"
 //	go run ./example/providers -provider both "your question"
 //
-// anthropic needs ANTHROPIC_API_KEY, openai needs OPENAI_API_KEY, both
-// needs the two. Models come from ANTHROPIC_MODEL / OPENAI_MODEL.
+// anthropic needs ANTHROPIC_API_KEY, openai needs OPENAI_API_KEY, grok
+// needs XAI_API_KEY, both needs the Anthropic and OpenAI keys. Models
+// come from ANTHROPIC_MODEL / OPENAI_MODEL / GROK_MODEL.
 package main
 
 import (
@@ -20,6 +22,7 @@ import (
 
 	"github.com/kelchy/go-lib/agent"
 	"github.com/kelchy/go-lib/agent/anthropic"
+	"github.com/kelchy/go-lib/agent/grok"
 	"github.com/kelchy/go-lib/agent/openai"
 )
 
@@ -41,8 +44,11 @@ func chooseOne(provider string) (agent.Model, string, error) {
 	case "openai":
 		model, err := openai.New("", envOr("OPENAI_MODEL", "gpt-5"))
 		return model, modelName(model, err), err
+	case "grok":
+		model, err := grok.New("", envOr("GROK_MODEL", "grok-4.7"))
+		return model, modelName(model, err), err
 	default:
-		return nil, "", fmt.Errorf("unknown provider %q (anthropic, openai or both)", provider)
+		return nil, "", fmt.Errorf("unknown provider %q (anthropic, openai, grok or both)", provider)
 	}
 }
 
@@ -85,7 +91,7 @@ func chooseBoth() (*agent.Harness, error) {
 }
 
 func main() {
-	provider := flag.String("provider", "anthropic", "anthropic, openai or both")
+	provider := flag.String("provider", "anthropic", "anthropic, openai, grok or both")
 	flag.Parse()
 	input := strings.Join(flag.Args(), " ")
 	if input == "" {
