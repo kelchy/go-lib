@@ -69,4 +69,4 @@ lead, e := agent.New(anthropicModel,
                 "Ask the Gemini subagent to research a question", child)))
 ```
 See `../example/providers` for a runnable version
-(`-provider anthropic|openai|gemini|both`).
+(`-providers anthropic,openai,gemini` — any subset, first leads).
