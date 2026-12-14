@@ -116,7 +116,7 @@ lead, e := agent.New(anthropicModel,
 ```
 - Voice: `agent/voice` is the realtime voice layer — one
   `voice.Session` interface over speech-to-speech providers
-  (`agent/voice/openai`, `agent/voice/grok`, `agent/voice/gemini`,
+  (`agent/openai/voice`, `agent/grok/voice`, `agent/gemini/voice`,
   same `New(apiKey, model, opts...)` shape, one-line choice) and over
   a pipeline (`voice.NewPipeline(harness, stt, tts)`: speech-to-text
   -> text harness -> text-to-speech, so any text model works for
@@ -131,9 +131,9 @@ lead, e := agent.New(anthropicModel,
   as the text harness. See `example/voice`
   (`-provider openai`, `-provider grok`, `-provider gemini`)
 ```
-client, e := openai.New("", "gpt-realtime") // agent/voice/openai
-// or grok.New("", "grok-voice-latest")     // agent/voice/grok
-// or gemini.New("", "gemini-4-live")       // agent/voice/gemini
+client, e := openaivoice.New("", "gpt-realtime") // agent/openai/voice
+// or grokvoice.New("", "grok-voice-latest")  // agent/grok/voice
+// or geminivoice.New("", "gemini-4-live")    // agent/gemini/voice
 session, e := client.Connect(ctx, voice.Config{
         Instructions: "You are a support agent.",
         Voice:        "marin",

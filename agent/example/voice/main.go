@@ -16,10 +16,10 @@ import (
 	"sort"
 	"time"
 
+	geminivoice "github.com/kelchy/go-lib/agent/gemini/voice"
+	grokvoice "github.com/kelchy/go-lib/agent/grok/voice"
+	openaivoice "github.com/kelchy/go-lib/agent/openai/voice"
 	"github.com/kelchy/go-lib/agent/voice"
-	"github.com/kelchy/go-lib/agent/voice/gemini"
-	"github.com/kelchy/go-lib/agent/voice/grok"
-	"github.com/kelchy/go-lib/agent/voice/openai"
 )
 
 // connector is the one-line provider choice: every realtime connector
@@ -29,9 +29,9 @@ type connector interface {
 }
 
 var providers = map[string]func() (connector, error){
-	"openai": func() (connector, error) { return openai.New("", "gpt-realtime") },
-	"grok":   func() (connector, error) { return grok.New("", "grok-voice-latest") },
-	"gemini": func() (connector, error) { return gemini.New("", "gemini-4-live") },
+	"openai": func() (connector, error) { return openaivoice.New("", "gpt-realtime") },
+	"grok":   func() (connector, error) { return grokvoice.New("", "grok-voice-latest") },
+	"gemini": func() (connector, error) { return geminivoice.New("", "gemini-4-live") },
 }
 
 func main() {

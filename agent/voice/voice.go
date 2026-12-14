@@ -6,9 +6,9 @@
 // Provider connectors are packages inside the agent module, opt-in by
 // import like agent/anthropic and agent/mcp:
 //
-//	client, err := openai.New("", "gpt-realtime")   // agent/voice/openai
-//	client, err := grok.New("", "grok-voice")       // agent/voice/grok
-//	client, err := gemini.New("", "gemini-4-live")  // agent/voice/gemini
+//	client, err := openaivoice.New("", "gpt-realtime") // agent/openai/voice
+//	client, err := grokvoice.New("", "grok-voice")    // agent/grok/voice
+//	client, err := geminivoice.New("", "gemini-4-live") // agent/gemini/voice
 //	session, err := client.Connect(ctx, voice.Config{
 //	        Instructions: "You are a support agent.",
 //	        Tools:        tools,
