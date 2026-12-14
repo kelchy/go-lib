@@ -1,4 +1,4 @@
-//v0.1.7
+//v0.1.6
 module github.com/kelchy/go-lib/agent
 
 require (

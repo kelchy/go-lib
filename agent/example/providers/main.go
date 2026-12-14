@@ -5,9 +5,9 @@
 //
 //	go run ./example/providers -providers anthropic "your question"
 //	go run ./example/providers -providers anthropic,openai "your question"
-//	go run ./example/providers -providers anthropic,openai,gemini,grok "your question"
+//	go run ./example/providers -providers anthropic,openai,gemini "your question"
 //
-// Keys come from ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY and XAI_API_KEY. Models come from ANTHROPIC_MODEL / OPENAI_MODEL / GEMINI_MODEL / GROK_MODEL.
+// Keys come from ANTHROPIC_API_KEY, OPENAI_API_KEY and GEMINI_API_KEY. Models come from ANTHROPIC_MODEL / OPENAI_MODEL / GEMINI_MODEL.
 package main
 
 import (
@@ -22,7 +22,6 @@ import (
 	"github.com/kelchy/go-lib/agent"
 	"github.com/kelchy/go-lib/agent/anthropic"
 	"github.com/kelchy/go-lib/agent/gemini"
-	"github.com/kelchy/go-lib/agent/grok"
 	"github.com/kelchy/go-lib/agent/openai"
 )
 
@@ -46,9 +45,6 @@ var providers = map[string]func() (agent.Model, error){
 	},
 	"gemini": func() (agent.Model, error) {
 		return gemini.New("", envOr("GEMINI_MODEL", "gemini-3.8-flash"))
-	},
-	"grok": func() (agent.Model, error) {
-		return grok.New("", envOr("GROK_MODEL", "grok-4.7"))
 	},
 }
 
