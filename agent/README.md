@@ -53,7 +53,7 @@ researchTool := agent.AsTool("research", "research a topic", childHarness)
 ```
 - A tool is any implementation of `agent.Tool`; `agent.FuncTool` adapts a
   function. A model is any implementation of `agent.Model`; provider
-  adapters live in sibling modules.
+  connectors are packages in this module, opt-in by import.
 - MCP tools: the `agent/mcp` package, part of this module, adapts an
   mcp/client session's tools into `agent.Tool` values and can initialise a
   harness with them in one call. Import it only in projects that want MCP
@@ -78,3 +78,33 @@ harness, e := agent.New(model,
 ```
   Content capture (prompts, tool arguments/results) is off by default;
   `agent.WithCaptureContent(true)` opts in, with truncation.
+
+- Choosing a provider: `agent/anthropic` and `agent/openai` have the
+  same constructor shape, `New(apiKey, model, opts...)` returning an
+  `agent.Model`, so the choice is one line and the harness is identical
+  either way. Import only the connector you use; the core package
+  imports no provider SDK (a connector's SDK does enter this module's
+  dependency graph for all agent consumers, the same trade-off as
+  `agent/mcp`)
+```
+// either
+model, e := anthropic.New("", "claude-sonnet-4-5")
+// or
+model, e := openai.New("", "gpt-5")
+
+harness, e := agent.New(model,
+        agent.WithSystemPrompt("You are a support agent."),
+        agent.WithTools(...),
+)
+```
+- Using both providers is two harnesses in one program — for example an
+  Anthropic lead agent with an OpenAI subagent as a tool (swap the two
+  to lead with OpenAI). See `example/providers` for a runnable version
+  (`-provider anthropic|openai|both`)
+```
+child, e := agent.New(openaiModel,
+        agent.WithSystemPrompt("You are a research subagent."))
+lead, e := agent.New(anthropicModel,
+        agent.WithTools(agent.AsTool("openai_research",
+                "Ask the OpenAI subagent to research a question", child)))
+```
