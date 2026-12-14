@@ -7,8 +7,8 @@ ${GOPATH}/bin/golangci-lint:
 	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
 
 lint: ${GOPATH}/bin/golangci-lint
-	${GOPATH}/bin/golangci-lint run ./...
+	golangci-lint run ./...
 
 test: lint
-	go test -coverprofile coverage.out . ./mcp
+	go test -coverprofile coverage.out . ./mcp ./anthropic
 	go tool cover -func=coverage.out
