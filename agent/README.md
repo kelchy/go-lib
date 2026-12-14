@@ -100,10 +100,11 @@ harness, e := agent.New(model,
         agent.WithTools(...),
 )
 ```
-- Using both providers is two harnesses in one program — for example an
-  Anthropic lead agent with an OpenAI subagent as a tool (swap the two
-  to lead with OpenAI). See `example/providers` for a runnable version
-  (`-provider anthropic|openai|grok|both`)
+- Using several providers is several harnesses in one program — pick
+  any subset: the first leads, the rest plug in as subagent tools. See
+  `example/providers` for a runnable version
+  (`-providers anthropic`, `-providers anthropic,openai`,
+  `-providers anthropic,openai,grok`)
 ```
 child, e := agent.New(openaiModel,
         agent.WithSystemPrompt("You are a research subagent."))

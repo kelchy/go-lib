@@ -1,15 +1,13 @@
-// Command providers shows how a developer chooses a model provider for
-// the agent harness: Anthropic, OpenAI or Grok by swapping one
-// constructor line, or two at once by composing two harnesses.
+// Command providers shows how a developer chooses model providers for
+// the agent harness: one, two, three or more, in any combination. The
+// first provider listed leads; every other provider is plugged into it
+// as a subagent tool via agent.AsTool.
 //
-//	go run ./example/providers -provider anthropic "your question"
-//	go run ./example/providers -provider openai "your question"
-//	go run ./example/providers -provider grok "your question"
-//	go run ./example/providers -provider both "your question"
+//	go run ./example/providers -providers anthropic "your question"
+//	go run ./example/providers -providers anthropic,openai "your question"
+//	go run ./example/providers -providers anthropic,openai,grok "your question"
 //
-// anthropic needs ANTHROPIC_API_KEY, openai needs OPENAI_API_KEY, grok
-// needs XAI_API_KEY, both needs the Anthropic and OpenAI keys. Models
-// come from ANTHROPIC_MODEL / OPENAI_MODEL / GROK_MODEL.
+// Keys come from ANTHROPIC_API_KEY, OPENAI_API_KEY and XAI_API_KEY. Models come from ANTHROPIC_MODEL / OPENAI_MODEL / GROK_MODEL.
 package main
 
 import (
@@ -18,6 +16,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/kelchy/go-lib/agent"
@@ -33,78 +32,88 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
-// chooseOne is the whole provider decision: both connectors have the
-// same shape, New(apiKey, model, opts...) returning an agent.Model, so
-// the harness below never changes.
-func chooseOne(provider string) (agent.Model, string, error) {
-	switch provider {
-	case "anthropic":
-		model, err := anthropic.New("", envOr("ANTHROPIC_MODEL", "claude-sonnet-4-5"))
-		return model, modelName(model, err), err
-	case "openai":
-		model, err := openai.New("", envOr("OPENAI_MODEL", "gpt-5"))
-		return model, modelName(model, err), err
-	case "grok":
-		model, err := grok.New("", envOr("GROK_MODEL", "grok-4.7"))
-		return model, modelName(model, err), err
-	default:
-		return nil, "", fmt.Errorf("unknown provider %q (anthropic, openai, grok or both)", provider)
-	}
+// providers is the registry of available connectors. Every connector
+// has the same shape, New(apiKey, model, opts...) returning an
+// agent.Model, so adding a provider — including a future open-source
+// model connector — is one entry here; nothing else changes.
+var providers = map[string]func() (agent.Model, error){
+	"anthropic": func() (agent.Model, error) {
+		return anthropic.New("", envOr("ANTHROPIC_MODEL", "claude-sonnet-4-5"))
+	},
+	"openai": func() (agent.Model, error) {
+		return openai.New("", envOr("OPENAI_MODEL", "gpt-5"))
+	},
+	"grok": func() (agent.Model, error) {
+		return grok.New("", envOr("GROK_MODEL", "grok-4.7"))
+	},
 }
 
-func modelName(model interface{ Model() string }, err error) string {
-	if err != nil {
-		return ""
+func providerNames() string {
+	names := make([]string, 0, len(providers))
+	for name := range providers {
+		names = append(names, name)
 	}
-	return model.Model()
+	sort.Strings(names)
+	return strings.Join(names, ", ")
 }
 
-func harnessFor(provider, system string, tools ...agent.Tool) (*agent.Harness, error) {
-	model, name, err := chooseOne(provider)
+func harnessFor(name, system string, tools ...agent.Tool) (*agent.Harness, error) {
+	newModel, ok := providers[name]
+	if !ok {
+		return nil, fmt.Errorf("unknown provider %q (choose from %s)", name, providerNames())
+	}
+	model, err := newModel()
 	if err != nil {
 		return nil, err
+	}
+	modelName := ""
+	if named, ok := model.(interface{ Model() string }); ok {
+		modelName = named.Model()
 	}
 	return agent.New(model,
 		agent.WithSystemPrompt(system),
 		agent.WithTools(tools...),
-		agent.WithModelProvider(provider),
-		agent.WithModelName(name),
+		agent.WithModelProvider(name),
+		agent.WithModelName(modelName),
 	)
 }
 
-// chooseBoth composes the two providers in one program: an Anthropic
-// harness leads, and an OpenAI harness is plugged into it as a subagent
-// tool via agent.AsTool. Swap the two names to lead with OpenAI instead;
-// nothing else changes.
-func chooseBoth() (*agent.Harness, error) {
-	child, err := harnessFor("openai",
-		"You are a research subagent. Answer the input directly and concisely.")
-	if err != nil {
-		return nil, err
+// build composes the chosen providers: the first leads, the rest are
+// subagents it can delegate to. One name is a single-model agent; two,
+// three or more compose the same way.
+func build(names []string) (*agent.Harness, error) {
+	tools := make([]agent.Tool, 0, len(names)-1)
+	for _, name := range names[1:] {
+		child, err := harnessFor(name,
+			"You are a research subagent. Answer the input directly and concisely.")
+		if err != nil {
+			return nil, err
+		}
+		tools = append(tools, agent.AsTool(name+"_research",
+			"Ask the "+name+" subagent to research a question", child))
 	}
-	return harnessFor("anthropic",
-		"You are the lead agent. Delegate research questions to the "+
-			"openai_research tool, then answer from its result.",
-		agent.AsTool("openai_research",
-			"Ask the OpenAI subagent to research a question", child),
-	)
+	system := "You are a concise support agent."
+	if len(tools) > 0 {
+		system = "You are the lead agent. Delegate research questions to " +
+			"your subagent tools, then answer from their results."
+	}
+	return harnessFor(names[0], system, tools...)
 }
 
 func main() {
-	provider := flag.String("provider", "anthropic", "anthropic, openai, grok or both")
+	chosen := flag.String("providers", "anthropic",
+		"comma-separated providers, first leads, rest are subagents: "+providerNames())
 	flag.Parse()
 	input := strings.Join(flag.Args(), " ")
 	if input == "" {
 		input = "Say hello and name the model answering."
 	}
 
-	var harness *agent.Harness
-	var err error
-	if *provider == "both" {
-		harness, err = chooseBoth()
-	} else {
-		harness, err = harnessFor(*provider, "You are a concise support agent.")
+	names := strings.Split(*chosen, ",")
+	for i := range names {
+		names[i] = strings.TrimSpace(names[i])
 	}
+	harness, err := build(names)
 	if err != nil {
 		log.Fatal(err)
 	}

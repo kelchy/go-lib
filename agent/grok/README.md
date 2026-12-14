@@ -50,7 +50,7 @@ result, e := harness.RunSession(ctx, sessionID, input)
 - Tool results: Chat Completions tool messages have no `is_error`
   flag, so a failed tool's error text is sent as the tool content.
 
-## Choosing between providers, or using both
+## Choosing between providers, or using several
 Every connector has the same constructor shape, so the choice is one
 line and the harness code is identical either way:
 ```
@@ -61,7 +61,7 @@ model, e := grok.New("", "grok-4.7")
 
 harness, e := agent.New(model, agent.WithTools(...))
 ```
-Using both is just two harnesses in one program — for example an
+Using several is just several harnesses in one program — for example an
 Anthropic lead agent with a Grok subagent plugged in as a tool:
 ```
 child, e := agent.New(grokModel,
@@ -71,4 +71,4 @@ lead, e := agent.New(anthropicModel,
                 "Ask the Grok subagent to research a question", child)))
 ```
 See `../example/providers` for a runnable version
-(`-provider anthropic|openai|grok|both`).
+(`-providers anthropic,openai,grok` — any subset, first leads).
