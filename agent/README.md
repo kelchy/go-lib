@@ -114,3 +114,32 @@ lead, e := agent.New(anthropicModel,
         agent.WithTools(agent.AsTool("openai_research",
                 "Ask the OpenAI subagent to research a question", child)))
 ```
+- Voice: `agent/voice` is the realtime voice layer — one
+  `voice.Session` interface over speech-to-speech providers
+  (`agent/voice/openai`, `agent/voice/grok`, `agent/voice/gemini`,
+  same `New(apiKey, model, opts...)` shape, one-line choice) and over
+  a pipeline (`voice.NewPipeline(harness, stt, tts)`: speech-to-text
+  -> text harness -> text-to-speech, so any text model works for
+  voice). The library owns no transport: a project feeds caller audio
+  with `SendAudio`, plays `EventAudio` back, and maps its own media
+  transport onto those directions, or uses `voice.Bridge` for
+  frame-based transports (barge-in flush included). Audio formats
+  convert at the edges (`voice.PCM16Format`, `voice.MuLawFormat`,
+  `voice.ALawFormat`, `voice.Convert`), so a telephony transport can
+  stay in G.711 while providers speak PCM16. Tool calls execute
+  through the same `agent.Tool` values, approval policy and observer
+  as the text harness. See `example/voice`
+  (`-provider openai`, `-provider grok`, `-provider gemini`)
+```
+client, e := openai.New("", "gpt-realtime") // agent/voice/openai
+// or grok.New("", "grok-voice-latest")     // agent/voice/grok
+// or gemini.New("", "gemini-4-live")       // agent/voice/gemini
+session, e := client.Connect(ctx, voice.Config{
+        Instructions: "You are a support agent.",
+        Voice:        "marin",
+        Tools:        tools,
+        InputFormat:  voice.MuLawFormat(), // telephony in
+        OutputFormat: voice.MuLawFormat(), // telephony out
+})
+e = voice.Bridge(ctx, media, session, voice.MuLawFormat())
+```
