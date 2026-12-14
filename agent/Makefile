@@ -7,7 +7,7 @@ ${GOPATH}/bin/golangci-lint:
 	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
 
 lint: ${GOPATH}/bin/golangci-lint
-	golangci-lint run ./...
+	${GOPATH}/bin/golangci-lint run ./...
 
 test: lint
 	go test -coverprofile coverage.out . ./mcp ./anthropic ./openai
