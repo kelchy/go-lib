@@ -10,5 +10,5 @@ lint: ${GOPATH}/bin/golangci-lint
 	golangci-lint run ./...
 
 test: lint
-	go test -coverprofile coverage.out . ./mcp ./anthropic
+	go test -coverprofile coverage.out . ./mcp ./anthropic ./openai
 	go tool cover -func=coverage.out
