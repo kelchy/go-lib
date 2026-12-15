@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -393,5 +394,107 @@ func TestRunToolWriteError(t *testing.T) {
 	}
 	if !sawError {
 		t.Fatal("write error event")
+	}
+}
+
+type fakeMemory struct {
+	history []agent.Message
+	loadErr error
+	saveErr error
+	saved   []agent.Message
+}
+
+func (m *fakeMemory) Load(context.Context, string) ([]agent.Message, error) {
+	return m.history, m.loadErr
+}
+
+func (m *fakeMemory) Save(_ context.Context, _ string, messages []agent.Message) error {
+	if m.saveErr != nil {
+		return m.saveErr
+	}
+	m.saved = append([]agent.Message(nil), messages...)
+	return nil
+}
+
+func TestSessionMemory(t *testing.T) {
+	fake, url := startServer(t, []string{
+		`{"serverContent":{"inputTranscription":{"text":"hello again"}}}`,
+		`{"serverContent":{"outputTranscription":{"text":"Welcome back."}}}`,
+		`{"serverContent":{"turnComplete":true}}`,
+	})
+	client, _ := New("key", "gemini-4-live", WithBaseURL(url))
+	memory := &fakeMemory{history: []agent.Message{
+		{Role: agent.RoleUser, Content: "earlier question"},
+		{Role: agent.RoleAssistant, Content: "earlier answer"},
+	}}
+	session, err := client.Connect(context.Background(), voice.Config{
+		Instructions: "Be brief.", Memory: memory, SessionID: "s1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = session.Close() }()
+	setup := <-fake.setup
+	body, _ := json.Marshal(setup)
+	for _, want := range []string{"Be brief.", "Previous conversation",
+		"user: earlier question", "assistant: earlier answer"} {
+		if !strings.Contains(string(body), want) {
+			t.Fatalf("setup missing %q: %s", want, body)
+		}
+	}
+	nextEvent(t, session, voice.EventTurnComplete)
+	if len(memory.saved) != 4 ||
+		memory.saved[2].Role != agent.RoleUser || memory.saved[2].Content != "hello again" ||
+		memory.saved[3].Role != agent.RoleAssistant || memory.saved[3].Content != "Welcome back." {
+		t.Fatalf("saved %v", memory.saved)
+	}
+	broken := &fakeMemory{loadErr: errors.New("store down")}
+	if _, err := client.Connect(context.Background(), voice.Config{
+		Memory: broken, SessionID: "s1",
+	}); err == nil {
+		t.Fatal("load error accepted")
+	}
+	if _, err := client.Connect(context.Background(), voice.Config{
+		Memory: memory,
+	}); err == nil {
+		t.Fatal("memory without session id accepted")
+	}
+}
+
+func TestSessionMemorySaveError(t *testing.T) {
+	_, url := startServer(t, []string{
+		`{"serverContent":{"inputTranscription":{"text":"hello"}}}`,
+		`{"serverContent":{"outputTranscription":{"text":"Hi."}}}`,
+		`{"serverContent":{"turnComplete":true}}`,
+	})
+	client, _ := New("key", "gemini-4-live", WithBaseURL(url))
+	memory := &fakeMemory{saveErr: errors.New("store down")}
+	session, err := client.Connect(context.Background(), voice.Config{
+		Memory: memory, SessionID: "s1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = session.Close() }()
+	errorsSeen := 0
+	deadline := time.After(5 * time.Second)
+loop:
+	for {
+		select {
+		case event := <-session.Events():
+			switch event.Type {
+			case voice.EventError:
+				if strings.Contains(event.Err.Error(), "store down") {
+					errorsSeen++
+				}
+			case voice.EventTurnComplete:
+				break loop
+			}
+		case <-deadline:
+			t.Fatal("timed out")
+		}
+	}
+	if errorsSeen != 2 {
+		t.Fatalf("save errors %d", errorsSeen)
 	}
 }

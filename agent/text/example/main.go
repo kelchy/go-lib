@@ -31,7 +31,6 @@ func main() {
 	}
 	harness, err := agent.New(model,
 		agent.WithSystemPrompt("You are a concise, friendly assistant."),
-		agent.WithMemory(agent.NewInMemoryMemory()),
 	)
 	if err != nil {
 		log.Fatal(err)
@@ -40,7 +39,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	session, err := pipeline.Connect(context.Background(), text.Config{SessionID: "demo"})
+	// Config fields set here override the harness for this session:
+	// memory could equally live on the harness, shared by sessions.
+	session, err := pipeline.Connect(context.Background(), text.Config{
+		SessionID: "demo",
+		Memory:    agent.NewInMemoryMemory(),
+	})
 	if err != nil {
 		log.Fatal(err)
 	}

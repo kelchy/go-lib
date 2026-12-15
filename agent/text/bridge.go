@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 )
 
@@ -98,6 +99,9 @@ func pumpIn(ctx context.Context, channel Channel, session Session, state *bridge
 				state.check()
 			}
 			return err
+		}
+		if strings.TrimSpace(msg.Text) == "" {
+			continue // blank messages start no turn; counting one would hang EOF drain
 		}
 		state.mu.Lock()
 		state.pending++
