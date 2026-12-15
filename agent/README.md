@@ -73,7 +73,9 @@ harness, e := agent.New(model,
   `chat` and `execute_tool` spans plus token/duration metrics, following
   the OpenTelemetry GenAI semantic conventions. The otel module's
   singleton implements `common.Observer`; without one, nothing is emitted
-  and no OpenTelemetry code is imported
+  and no OpenTelemetry code is imported.
+  Use `agent.RedactObserver(obs)` to omit conversation IDs, tool names,
+  tool call IDs and original error messages from agent spans.
 ```
 obs, e := otel.NewWithOptions(ctx, endpoint,
         otel.WithServiceName("support-agent"),
