@@ -1,0 +1,154 @@
+package text
+
+import (
+	"context"
+	"errors"
+	"io"
+	"sync"
+)
+
+// Bridge pumps messages between channel and session until ctx is
+// done, the channel ends, or the session closes. Inbound messages
+// become user turns; agent replies are written back to the channel.
+// Bridge consumes Events itself — projects that need tool-call or
+// usage events use OnEvent.
+func Bridge(ctx context.Context, channel Channel, session Session, opts ...BridgeOption) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if channel == nil || session == nil {
+		return errors.New("text bridge requires channel and session")
+	}
+	cfg := bridgeConfig{}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	state := &bridgeState{done: make(chan struct{})}
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		err := pumpIn(ctx, channel, session, state)
+		errs <- err
+		if !errors.Is(err, io.EOF) {
+			cancel()
+		}
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		errs <- pumpOut(ctx, channel, session, cfg.onEvent, state)
+		cancel()
+	}()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, io.EOF) {
+			return err
+		}
+	}
+	return nil
+}
+
+type bridgeConfig struct {
+	onEvent func(Event)
+}
+
+// BridgeOption configures Bridge.
+type BridgeOption func(*bridgeConfig)
+
+// OnEvent observes every session event Bridge consumes without
+// taking over the pump.
+func OnEvent(fn func(Event)) BridgeOption {
+	return func(c *bridgeConfig) { c.onEvent = fn }
+}
+
+// bridgeState tracks in-flight turns so a channel that ends (EOF)
+// still receives replies to messages already accepted.
+type bridgeState struct {
+	mu        sync.Mutex
+	pending   int
+	inputDone bool
+	done      chan struct{}
+	once      sync.Once
+}
+
+func (s *bridgeState) check() {
+	s.mu.Lock()
+	ready := s.inputDone && s.pending == 0
+	s.mu.Unlock()
+	if ready {
+		s.once.Do(func() { close(s.done) })
+	}
+}
+
+func pumpIn(ctx context.Context, channel Channel, session Session, state *bridgeState) error {
+	for {
+		msg, err := channel.ReadMessage(ctx)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				state.mu.Lock()
+				state.inputDone = true
+				state.mu.Unlock()
+				state.check()
+			}
+			return err
+		}
+		state.mu.Lock()
+		state.pending++
+		state.mu.Unlock()
+		if err := session.SendText(ctx, msg.Text); err != nil {
+			state.mu.Lock()
+			state.pending--
+			state.mu.Unlock()
+			return err
+		}
+	}
+}
+
+func pumpOut(ctx context.Context, channel Channel, session Session, onEvent func(Event), state *bridgeState) error {
+	events := session.Events()
+	for {
+		var event Event
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-state.done:
+			return nil
+		case received, ok := <-events:
+			if !ok {
+				return nil
+			}
+			event = received
+		}
+		if onEvent != nil {
+			onEvent(event)
+		}
+		switch event.Type {
+		case EventAgentMessage:
+			if err := channel.WriteMessage(ctx, Message{Text: event.Text}); err != nil {
+				return err
+			}
+		case EventTurnComplete:
+			state.mu.Lock()
+			state.pending--
+			state.mu.Unlock()
+			state.check()
+		case EventError:
+			state.mu.Lock()
+			state.pending--
+			state.mu.Unlock()
+			state.check()
+			if event.Err != nil {
+				return event.Err
+			}
+		case EventClosed:
+			return nil
+		}
+	}
+}

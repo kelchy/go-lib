@@ -159,3 +159,11 @@ session, e := client.Connect(ctx, voice.Config{
 })
 e = voice.Bridge(ctx, media, session, voice.MuLawFormat())
 ```
+- Text: `agent/text` is the messaging layer — one `text.Session`
+  interface over text channels (SMS, RCS, iMessage), mirroring
+  voice. The library owns no transport or provider connector: a
+  project implements `text.Channel` over its own transport (for
+  example a REST client to a messaging gateway) and `text.Bridge`
+  pumps messages between channel and session. Pipeline mode
+  (`text.NewPipeline(harness)`) runs each inbound message through
+  the harness, so any text model works. See `text/example`.
