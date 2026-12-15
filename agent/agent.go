@@ -39,11 +39,16 @@ const (
 	RoleTool      Role = "tool"
 )
 
-// ToolCall is a model-requested tool invocation.
+// ToolCall is a model-requested tool invocation. Signature is opaque
+// provider data attached to the call (for example a reasoning
+// signature some providers require echoed back with the call in later
+// turns); the harness and tools never interpret it, but it must
+// round-trip through memory unchanged.
 type ToolCall struct {
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments,omitempty"`
+	Signature []byte          `json:"signature,omitempty"`
 }
 
 // Message is one conversation turn. Tool results use RoleTool with
