@@ -9,7 +9,7 @@
 //
 //	model, err := anthropic.New("", "claude-sonnet-4-5") // either
 //	model, err := openai.New("", "gpt-5")                // or
-//	model, err := gemini.New("", "gemini-3.8-flash")     // or
+//	model, err := gemini.New("", "gemini-3.5-flash-lite")     // or
 //	harness, err := agent.New(model, ...)                // same harness
 //
 // This is the text connector. Gemini Live (speech-to-speech) is a voice
@@ -38,7 +38,7 @@ import (
 
 // DefaultModel is the model New uses when model is empty, so a
 // project only names a model in code when it wants a different one.
-const DefaultModel = "gemini-3.8-flash"
+const DefaultModel = "gemini-3.5-flash-lite"
 
 // Client is a Gemini-backed agent.Model. It is safe for concurrent
 // use; per-conversation state lives in the harness, not here.
@@ -285,7 +285,8 @@ func toContent(message agent.Message, toolNames map[string]string) (*genai.Conte
 			}
 			toolNames[call.ID] = call.Name
 			content.Parts = append(content.Parts, &genai.Part{
-				FunctionCall: &genai.FunctionCall{ID: call.ID, Name: call.Name, Args: args},
+				FunctionCall:     &genai.FunctionCall{ID: call.ID, Name: call.Name, Args: args},
+				ThoughtSignature: call.Signature,
 			})
 		}
 		if len(content.Parts) == 0 {
@@ -366,6 +367,10 @@ func toResponse(resp *genai.GenerateContentResponse) agent.Response {
 			ID:        id,
 			Name:      part.FunctionCall.Name,
 			Arguments: arguments,
+			// Gemini requires the thought signature echoed back with
+			// the function call in the next turn, or it rejects the
+			// request; carry it opaquely on the tool call.
+			Signature: part.ThoughtSignature,
 		})
 	}
 	response.Message.Content = text.String()
