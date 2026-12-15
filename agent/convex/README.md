@@ -19,8 +19,12 @@ this package (`template/schema.ts`, `template/agentMemory.ts`).
    the example once:
 
    ```
-   go run github.com/kelchy/go-lib/agent/convex/example -write-template ./convex
+   go run github.com/kelchy/go-lib/agent/convex/example@v0.1.9 -write-template ./convex
    ```
+
+   The `@v0.1.9` suffix (available from the agent v0.1.9 release)
+   makes the command work in a fresh project that does not require
+   the agent module yet.
 
    or call `agentconvex.WriteTemplate("./convex")` from your own code,
    or copy the two files from the repository. `WriteTemplate` refuses
@@ -89,13 +93,19 @@ stay distinct and a retried save reproduces the same identities).
   matches what was loaded. If another instance changed it meanwhile,
   `Save` returns a conflict error and changes nothing; reload and
   retry rather than silently overwriting their turns.
-- Retrying a `Save` is idempotent: already-stored messages are
-  recognised by hash and skipped.
-- Calling `Save` without a prior `Load` on the same `Memory`
-  (direct use; the harness always loads first in `RunSession`)
-  append-merges the full history by hash. If another instance has
-  since compacted that session, this can resurrect pre-compaction
-  messages; load first if that matters.
+- Retrying a `Save` is idempotent, including after another instance
+  appended concurrently: a `Save` with no loaded snapshot (a retry
+  after a successful `Save`, or direct use without a prior `Load`;
+  the harness always loads first in `RunSession`) first reconciles
+  against the stored history and appends only messages not already
+  stored, counting identical repeats rather than collapsing them.
+  Saving the full stored history back therefore inserts nothing
+  twice, even though a concurrently appended tail is hash-chained
+  from the older base.
+- That no-snapshot `Save` is still an append-merge, not a replace:
+  it never deletes stored messages. If another instance has since
+  compacted that session, saving a pre-compaction history can
+  resurrect pre-compaction messages; load first if that matters.
 
 There is no TTL or automatic cleanup: sessions accumulate until the
 project deletes them (a `Save` with an empty history after a `Load`

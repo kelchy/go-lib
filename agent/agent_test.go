@@ -359,3 +359,78 @@ func TestNewValidation(t *testing.T) {
 		t.Fatalf("system = %q", harness.system)
 	}
 }
+
+func TestHarnessWithClone(t *testing.T) {
+	model := &scriptedModel{responses: []Response{
+		textResponse("clone"), textResponse("original"), textResponse("added"),
+	}}
+	original, err := New(model,
+		WithSystemPrompt("original prompt"),
+		WithTools(echoTool()),
+		WithMemory(NewInMemoryMemory()),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memory := NewInMemoryMemory()
+	clone, err := original.With(
+		WithSystemPrompt("clone prompt"),
+		WithToolSet(FuncTool{ToolName: "only", Fn: echoTool().Call}),
+		WithMemory(memory),
+		WithApproval(func(context.Context, ToolCall) (bool, error) { return false, nil }),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := clone.RunSession(context.Background(), "s", "hi"); err != nil {
+		t.Fatal(err)
+	}
+	req := model.requests[0]
+	if req.System != "clone prompt" || len(req.Tools) != 1 || req.Tools[0].Name != "only" {
+		t.Fatalf("clone request %+v", req)
+	}
+	if saved, _ := memory.Load(context.Background(), "s"); len(saved) != 2 {
+		t.Fatalf("clone memory %v", saved)
+	}
+	// Original is unchanged.
+	if _, err := original.Run(context.Background(), "hi"); err != nil {
+		t.Fatal(err)
+	}
+	req = model.requests[1]
+	if req.System != "original prompt" || len(req.Tools) != 1 || req.Tools[0].Name != "echo" {
+		t.Fatalf("original request %+v", req)
+	}
+	// WithTools adds to the carried set; WithToolSet in New replaces
+	// tools registered before it.
+	added, err := original.With(WithTools(FuncTool{ToolName: "extra", Fn: echoTool().Call}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := added.Run(context.Background(), "hi"); err != nil {
+		t.Fatal(err)
+	}
+	if tools := model.requests[2].Tools; len(tools) != 2 || tools[1].Name != "extra" {
+		t.Fatalf("added tools %+v", tools)
+	}
+	replaced, err := New(model, WithTools(echoTool()),
+		WithToolSet(FuncTool{ToolName: "only", Fn: echoTool().Call}))
+	if err != nil || len(replaced.toolSpecs) != 1 || replaced.toolSpecs[0].Name != "only" {
+		t.Fatalf("replaced %v %v", replaced, err)
+	}
+	// Invalid clones fail like New, and a logger option applies.
+	if _, err := original.With(WithTools(echoTool())); err == nil {
+		t.Fatal("duplicate tool clone accepted")
+	}
+	if _, err := original.With(WithMaxSteps(0)); err == nil {
+		t.Fatal("bad max steps clone accepted")
+	}
+	if _, err := original.With(WithInstructionsFile(filepath.Join(t.TempDir(), "missing"))); err == nil {
+		t.Fatal("missing instructions clone accepted")
+	}
+	if _, err := original.With(WithLogger("bogus")); err == nil {
+		t.Fatal("bogus logger clone accepted")
+	}
+	if _, err := original.With(WithLogger("")); err != nil {
+		t.Fatal(err)
+	}
+}

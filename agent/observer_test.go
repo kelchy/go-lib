@@ -318,3 +318,58 @@ func TestTruncateAndNoObserver(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRedactObserverSession(t *testing.T) {
+	obs := &recordingObserver{}
+	saveErr := errors.New("private save failure")
+	model := &observerModel{}
+	h, err := New(model, WithObserver(RedactObserver(obs)), WithMemory(observerMemory{saveErr: saveErr}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.RunSession(context.Background(), "private session", "private input"); err != saveErr {
+		t.Fatalf("returned error = %v", err)
+	}
+	if len(obs.spans) != 6 || len(obs.histograms) != 6 || model.sawSpan != "chat" {
+		t.Fatalf("spans = %d, metrics = %d, parent = %v", len(obs.spans), len(obs.histograms), model.sawSpan)
+	}
+	for _, span := range obs.spans {
+		if !span.ended {
+			t.Errorf("unfinished span %q", span.name)
+		}
+		for _, key := range []string{"gen_ai.conversation.id", "gen_ai.tool.name", "gen_ai.tool.call.id", "gen_ai.input.messages"} {
+			if _, ok := span.attrs[key]; ok {
+				t.Errorf("%s exposed %s", span.name, key)
+			}
+		}
+		switch span.name {
+		case "invoke_agent", "agent.memory.save", "execute_tool":
+			if span.err != errRedacted {
+				t.Errorf("%s error = %v", span.name, span.err)
+			}
+		case "chat", "agent.memory.load":
+			if span.err != nil {
+				t.Errorf("unexpected error on %s", span.name)
+			}
+		default:
+			t.Errorf("unexpected span name %q", span.name)
+		}
+	}
+	if obs.span("execute_tool").attrs["gen_ai.operation.name"] != "execute_tool" || obs.span("agent.memory.save").attrs["agent.memory.messages"] == nil {
+		t.Fatal("missing operation or memory count")
+	}
+}
+
+func TestRedactObserverAttributes(t *testing.T) {
+	obs := &recordingObserver{}
+	_, span := RedactObserver(obs).Start(context.Background(), "execute_tool private\nname")
+	span.SetAttributes(common.StringAttr("gen_ai.tool.name", "private"), common.BoolAttr("agent.tool.denied", true))
+	span.RecordError(nil)
+	span.End()
+	got := obs.span("execute_tool")
+	if got == nil || got.err != nil || len(got.attrs) != 1 || got.attrs["agent.tool.denied"] != true {
+		t.Fatalf("span = %+v", got)
+	}
+	_, noop := RedactObserver(nil).Start(context.Background(), "chat")
+	noop.End()
+}

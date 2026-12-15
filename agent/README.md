@@ -33,6 +33,15 @@ result, e := harness.Run(ctx, "summarise today's alerts")
 ```
 result, e := harness.RunSession(ctx, sessionID, input)
 ```
+- Per-session variants clone the harness instead of rebuilding it:
+  options replace the setting they name (`WithTools` adds,
+  `WithToolSet` replaces), the original is unchanged
+```
+sessionHarness, e := harness.With(
+        agent.WithSystemPrompt("You are a billing agent."),
+        agent.WithMemory(agentconvex.FromEnv()),
+)
+```
 - Policy: approve or deny tool calls before they run; a denial is fed back
   to the model, and tool errors likewise never kill the run
 ```
@@ -73,11 +82,14 @@ harness, e := agent.New(model,
   `chat` and `execute_tool` spans plus token/duration metrics, following
   the OpenTelemetry GenAI semantic conventions. The otel module's
   singleton implements `common.Observer`; without one, nothing is emitted
-  and no OpenTelemetry code is imported
+  and no OpenTelemetry code is imported.
+  Use `agent.RedactObserver(obs)` to omit conversation IDs, tool names,
+  tool call IDs and original error messages from agent spans.
 ```
-obs, e := otel.NewWithOptions(ctx, endpoint,
+// Endpoint and token come from OTEL_EXPORTER_OTLP_ENDPOINT and
+// OTEL_EXPORTER_OTLP_TOKEN; the service name is set in code.
+obs, e := otel.NewWithOptions(ctx, "",
         otel.WithServiceName("support-agent"),
-        otel.WithHeaders(map[string]string{"Authorization": "Basic ..."}),
 )
 defer obs.Shutdown(ctx)
 harness, e := agent.New(model,
@@ -99,14 +111,16 @@ harness, e := agent.New(model,
   dependency graph for all agent consumers, the same trade-off as
   `agent/mcp`)
 ```
+// Empty model = the connector's library DefaultModel; pass a model
+// name in code to override. API keys come from the environment.
 // either
-model, e := anthropic.New("", "claude-sonnet-4-5")
+model, e := anthropic.New("", "")
 // or
-model, e := openai.New("", "gpt-5")
+model, e := openai.New("", "")
 // or
-model, e := gemini.New("", "gemini-3.8-flash")
+model, e := gemini.New("", "")
 // or
-model, e := grok.New("", "grok-4.7")
+model, e := grok.New("", "")
 
 harness, e := agent.New(model,
         agent.WithSystemPrompt("You are a support agent."),
@@ -139,18 +153,39 @@ lead, e := agent.New(anthropicModel,
   `voice.ALawFormat`, `voice.Convert`), so a telephony transport can
   stay in G.711 while providers speak PCM16. Tool calls execute
   through the same `agent.Tool` values, approval policy and observer
-  as the text harness. See `example/voice`
+  as the text harness. `Config.Memory` (with `SessionID`) gives a
+  session history with no project wiring: realtime connectors load
+  the last 20 stored turns into the instructions at Connect and save
+  each final transcript back; the pipeline hands the store to its
+  harness, which loads/saves the full history per turn. Config
+  fields set at Connect override the pipeline harness for that
+  session (instructions, tools, approval, memory, observer) —
+  nothing set is ignored. See `example/voice`
   (`-provider openai`, `-provider grok`, `-provider gemini`)
 ```
-client, e := openaivoice.New("", "gpt-realtime") // agent/openai/voice
-// or grokvoice.New("", "grok-voice-latest")  // agent/grok/voice
-// or geminivoice.New("", "gemini-4-live")    // agent/gemini/voice
+client, e := openaivoice.New("", "") // agent/openai/voice, DefaultModel
+// or grokvoice.New("", "")          // agent/grok/voice
+// or geminivoice.New("", "")        // agent/gemini/voice
 session, e := client.Connect(ctx, voice.Config{
         Instructions: "You are a support agent.",
         Voice:        "marin",
         Tools:        tools,
+        Memory:       agentconvex.FromEnv(), // optional, needs SessionID
+        SessionID:    threadID,
         InputFormat:  voice.MuLawFormat(), // telephony in
         OutputFormat: voice.MuLawFormat(), // telephony out
 })
 e = voice.Bridge(ctx, media, session, voice.MuLawFormat())
 ```
+- Text: `agent/text` is the messaging layer — one `text.Session`
+  interface over text channels (SMS, RCS, iMessage), mirroring
+  voice. The library owns no transport or provider connector: a
+  project implements `text.Channel` over its own transport (for
+  example a REST client to a messaging gateway) and `text.Bridge`
+  pumps messages between channel and session. Pipeline mode
+  (`text.NewPipeline(harness)`) runs each inbound message through
+  the harness, so any text model works; `text.Config` fields set at
+  Connect (instructions, tools, approval, memory, observer)
+  override the harness for that session, unset fields keep the
+  harness's. Built-in channels: stdin/stdout and a REST gateway
+  (webhook in, POST out). See `text/example`.

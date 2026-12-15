@@ -10,5 +10,5 @@ lint: ${GOPATH}/bin/golangci-lint
 	${GOPATH}/bin/golangci-lint run ./...
 
 test: lint
-	go test -coverprofile coverage.out . ./mcp ./convex ./anthropic ./openai ./gemini ./grok ./voice ./openai/voice ./grok/voice ./gemini/voice ./internal/realtime
+	go test -coverprofile coverage.out . ./mcp ./convex ./anthropic ./openai ./gemini ./grok ./voice ./openai/voice ./grok/voice ./gemini/voice ./internal/realtime ./text
 	go tool cover -func=coverage.out

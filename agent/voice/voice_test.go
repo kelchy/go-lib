@@ -384,3 +384,46 @@ func TestBridgeContextCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type privacyObserver struct {
+	noopObserver
+	noopSpan
+	names    []string
+	attrs    []common.Attr
+	failures []error
+}
+
+func (o *privacyObserver) Start(ctx context.Context, name string, attrs ...common.Attr) (context.Context, common.Span) {
+	o.names = append(o.names, name)
+	o.attrs = append(o.attrs, attrs...)
+	return ctx, o
+}
+
+func (o *privacyObserver) RecordError(err error) {
+	o.failures = append(o.failures, err)
+}
+
+func TestRedactedVoiceSpans(t *testing.T) {
+	obs := &privacyObserver{}
+	cfg := Config{SessionID: "private session", Observer: agent.RedactObserver(obs)}
+	ctx, end := SessionSpan(context.Background(), cfg, "test", "model")
+	l, _ := log.New("")
+	out, failed := ExecuteTool(ctx, cfg, agent.ToolCall{Name: "private tool", ID: "private id"}, l)
+	end(errors.New("private session failure"))
+	if !failed || out != `unknown tool "private tool"` {
+		t.Fatalf("tool result = %q, failed = %v", out, failed)
+	}
+	if strings.Join(obs.names, ",") != "invoke_agent,execute_tool" || len(obs.failures) != 2 {
+		t.Fatalf("names = %v, failures = %v", obs.names, obs.failures)
+	}
+	for _, err := range obs.failures {
+		if strings.Contains(err.Error(), "private") {
+			t.Errorf("raw error = %v", err)
+		}
+	}
+	for _, attr := range obs.attrs {
+		if value, ok := attr.Value.(string); ok && strings.Contains(value, "private") {
+			t.Errorf("private attribute %s", attr.Key)
+		}
+	}
+}
