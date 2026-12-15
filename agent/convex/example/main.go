@@ -16,7 +16,7 @@ import (
 	"log"
 
 	"github.com/kelchy/go-lib/agent"
-	agentconvex "scratch/convexmemory/agentconvex"
+	agentconvex "github.com/kelchy/go-lib/agent/convex"
 )
 
 // echoModel is a stand-in provider adapter.
