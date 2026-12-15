@@ -29,8 +29,10 @@
 // (for example after compaction) replaces it only if the stored
 // history still matches what was loaded; otherwise Save returns a
 // conflict error rather than silently overwriting the other instance's
-// turns. Retrying a Save is idempotent: already-stored messages are
-// recognised by hash and skipped.
+// turns. Retrying a Save is idempotent, including after a concurrent
+// append: a Save with no loaded snapshot first reconciles against the
+// stored history and appends only messages not already stored
+// (identical repeats are counted, not collapsed).
 //
 // Logging uses uppercase AGENT_CONVEX_* scopes through
 // github.com/kelchy/go-lib/log.
@@ -315,27 +317,35 @@ func (m *Memory) Load(ctx context.Context, sessionID string) ([]agent.Message, e
 		m.log.Error("AGENT_CONVEX_LOAD", err)
 		return nil, err
 	}
-	var rows []storedMessage
-	if err := c.QueryInto(ctx, m.loadFn, convex.Args{"sessionId": sessionID}, &rows); err != nil {
+	messages, hashes, err := m.loadStored(ctx, c, sessionID)
+	if err != nil {
 		m.log.Error("AGENT_CONVEX_LOAD", err)
 		return nil, err
+	}
+	m.mu.Lock()
+	m.known[sessionID] = knownState{hashes: hashes, messages: append([]agent.Message(nil), messages...)}
+	m.mu.Unlock()
+	return messages, nil
+}
+
+// loadStored queries and decodes the stored history for sessionID,
+// oldest first, with its hash chain.
+func (m *Memory) loadStored(ctx context.Context, c client, sessionID string) ([]agent.Message, []string, error) {
+	var rows []storedMessage
+	if err := c.QueryInto(ctx, m.loadFn, convex.Args{"sessionId": sessionID}, &rows); err != nil {
+		return nil, nil, err
 	}
 	messages := make([]agent.Message, 0, len(rows))
 	hashes := make([]string, 0, len(rows))
 	for _, row := range rows {
 		var message agent.Message
 		if err := json.Unmarshal([]byte(row.Message), &message); err != nil {
-			err = fmt.Errorf("agent convex memory: stored message %s does not decode: %w", row.Hash, err)
-			m.log.Error("AGENT_CONVEX_LOAD", err)
-			return nil, err
+			return nil, nil, fmt.Errorf("agent convex memory: stored message %s does not decode: %w", row.Hash, err)
 		}
 		messages = append(messages, message)
 		hashes = append(hashes, row.Hash)
 	}
-	m.mu.Lock()
-	m.known[sessionID] = knownState{hashes: hashes, messages: append([]agent.Message(nil), messages...)}
-	m.mu.Unlock()
-	return messages, nil
+	return messages, hashes, nil
 }
 
 // saveResult is the template save mutation's reply.
@@ -394,20 +404,32 @@ func (m *Memory) Save(ctx context.Context, sessionID string, messages []agent.Me
 		args["expectedLastHash"] = lastHash(known.hashes)
 		args["messages"] = full
 	default:
-		// No Load on this Memory first (the harness always loads, so
-		// this is direct use): append-merge the full history.
-		// Already-stored messages are skipped by hash; new ones are
-		// appended in order.
-		full, err := encodeTail("", messages)
+		// No snapshot on this Memory: either Save without a prior
+		// Load (direct use; the harness always loads first) or a
+		// retry after a successful Save, which forgets the snapshot.
+		// Reconcile against the stored history first and append only
+		// messages not already stored. Hash-only dedupe is not
+		// enough here: after a concurrent append, the other
+		// instance's tail is chained from the old base, so
+		// re-encoding the full stored history from scratch would
+		// give that tail new hashes and insert it again as
+		// duplicates. Counting identical messages (instead of
+		// collapsing them) keeps legitimate repeats distinct.
+		stored, hashes, err := m.loadStored(ctx, c, sessionID)
 		if err != nil {
 			m.log.Error("AGENT_CONVEX_SAVE", err)
 			return err
 		}
-		if len(full) == 0 {
+		tail, err := encodeFresh(stored, lastHash(hashes), messages)
+		if err != nil {
+			m.log.Error("AGENT_CONVEX_SAVE", err)
+			return err
+		}
+		if len(tail) == 0 {
 			return nil
 		}
 		args["mode"] = "append"
-		args["messages"] = full
+		args["messages"] = tail
 	}
 
 	var result saveResult
@@ -432,6 +454,38 @@ func (m *Memory) Save(ctx context.Context, sessionID string, messages []agent.Me
 		return err
 	}
 	return nil
+}
+
+// encodeFresh encodes the messages in messages that are not already
+// in stored, in order, hash-chained from base (the last stored
+// hash). Multiplicity counts: if stored holds one "yes" and messages
+// holds two, one "yes" is encoded. Identity is the canonical JSON
+// encoding, the same encoding encodeTail hashes.
+func encodeFresh(stored []agent.Message, base string, messages []agent.Message) ([]map[string]interface{}, error) {
+	counts := make(map[string]int, len(stored))
+	for _, message := range stored {
+		// Stored messages decoded from JSON, so re-encoding cannot
+		// fail.
+		raw, _ := json.Marshal(message)
+		counts[string(raw)]++
+	}
+	out := make([]map[string]interface{}, 0, len(messages))
+	prev := base
+	for _, message := range messages {
+		raw, err := json.Marshal(message)
+		if err != nil {
+			return nil, err
+		}
+		if counts[string(raw)] > 0 {
+			counts[string(raw)]--
+			continue
+		}
+		sum := sha256.Sum256([]byte(prev + "\x00" + string(raw)))
+		hash := hex.EncodeToString(sum[:])
+		out = append(out, map[string]interface{}{"hash": hash, "message": string(raw)})
+		prev = hash
+	}
+	return out, nil
 }
 
 // extends reports whether messages starts with exactly the known

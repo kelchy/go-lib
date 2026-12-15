@@ -188,6 +188,76 @@ func TestConcurrentAppendKeepsBothTurns(t *testing.T) {
 	}
 }
 
+// Regression: after two instances extend the same base, the second
+// tail is hash-chained from that base, not from the first tail.
+// Re-encoding the full stored history from scratch would give it new
+// hashes and duplicate it; a no-snapshot Save must reconcile first.
+func TestConcurrentAppendRetryAndNoLoadSaveNoDuplicates(t *testing.T) {
+	fake := newFake()
+	a, b := memoryWith(fake), memoryWith(fake)
+	base := []agent.Message{msg(agent.RoleUser, "hi"), msg(agent.RoleAssistant, "hello")}
+	if err := a.Save(context.Background(), "s", base); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Load(context.Background(), "s"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Load(context.Background(), "s"); err != nil {
+		t.Fatal(err)
+	}
+	aHistory := append(append([]agent.Message{}, base...),
+		msg(agent.RoleUser, "from a"), msg(agent.RoleAssistant, "a reply"))
+	bHistory := append(append([]agent.Message{}, base...),
+		msg(agent.RoleUser, "from b"), msg(agent.RoleAssistant, "b reply"))
+	if err := a.Save(context.Background(), "s", aHistory); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Save(context.Background(), "s", bHistory); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.sessions["s"]) != 6 {
+		t.Fatalf("stored %d rows, want 6", len(fake.sessions["s"]))
+	}
+
+	// Retry after a successful Save: the snapshot was forgotten, so
+	// this takes the reconcile path and must insert nothing.
+	if err := b.Save(context.Background(), "s", bHistory); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Save(context.Background(), "s", aHistory); err != nil {
+		t.Fatal(err)
+	}
+	// No-Load Save of the full stored history, from a fresh instance.
+	full, err := memoryWith(fake).Load(context.Background(), "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := memoryWith(fake).Save(context.Background(), "s", full); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.sessions["s"]) != 6 {
+		t.Fatalf("retry/no-load save duplicated: %d rows", len(fake.sessions["s"]))
+	}
+
+	// A no-snapshot Save still appends genuinely new messages,
+	// counting identical repeats: one more "from b" is new, the
+	// stored one is not duplicated.
+	withRepeat := append(append([]agent.Message{}, full...), msg(agent.RoleUser, "from b"))
+	if err := memoryWith(fake).Save(context.Background(), "s", withRepeat); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.sessions["s"]) != 7 {
+		t.Fatalf("stored %d rows, want 7", len(fake.sessions["s"]))
+	}
+
+	// Reconcile surfaces a load failure instead of appending blind.
+	fake.loadErr = errors.New("boom")
+	if err := memoryWith(fake).Save(context.Background(), "s", full); err == nil {
+		t.Fatal("want reconcile load error")
+	}
+	fake.loadErr = nil
+}
+
 func TestSaveRetryIdempotentAndIdenticalMessages(t *testing.T) {
 	fake := newFake()
 	a := memoryWith(fake)
