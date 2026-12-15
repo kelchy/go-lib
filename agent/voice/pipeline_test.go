@@ -69,9 +69,13 @@ func (f *fakeTTS) Synthesize(ctx context.Context, text string, _ Format, _ strin
 type fakeModel struct {
 	reply string
 	err   error
+	req   *agent.Request
 }
 
-func (m fakeModel) Complete(context.Context, agent.Request) (agent.Response, error) {
+func (m fakeModel) Complete(_ context.Context, req agent.Request) (agent.Response, error) {
+	if m.req != nil {
+		*m.req = req
+	}
 	if m.err != nil {
 		return agent.Response{}, m.err
 	}
@@ -248,4 +252,49 @@ func TestPipelineStreamEnds(t *testing.T) {
 	session, _ := pipeline.Connect(context.Background(), Config{})
 	close(stream.transcripts)
 	collect(t, session, EventClosed)
+}
+
+func TestPipelineConfigOverrides(t *testing.T) {
+	var req agent.Request
+	harness, _ := agent.New(fakeModel{reply: "hi", req: &req},
+		agent.WithSystemPrompt("harness prompt"),
+		agent.WithTools(echoTool()),
+	)
+	stream := &fakeSTTStream{transcripts: make(chan Transcript, 1)}
+	pipeline, _ := NewPipeline(harness, fakeSTT{stream: stream}, &fakeTTS{})
+	memory := agent.NewInMemoryMemory()
+	session, err := pipeline.Connect(context.Background(), Config{
+		Instructions: "session prompt",
+		Tools:        []agent.Tool{},
+		Approval: func(context.Context, agent.ToolCall) (bool, error) {
+			return false, nil
+		},
+		Memory: memory, SessionID: "s1", AgentName: "demo", Observer: noopObserver{},
+		CaptureContent: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = session.Close() }()
+	if err := session.SendText(context.Background(), "hello"); err != nil {
+		t.Fatal(err)
+	}
+	collect(t, session, EventTurnComplete)
+	if req.System != "session prompt" || len(req.Tools) != 0 {
+		t.Fatalf("override request %+v", req)
+	}
+	if saved, _ := memory.Load(context.Background(), "s1"); len(saved) != 2 {
+		t.Fatalf("pipeline memory %v", saved)
+	}
+	// Invalid overrides and memory without a session ID fail Connect.
+	if _, err := pipeline.Connect(context.Background(), Config{
+		Tools: []agent.Tool{echoTool(), echoTool()},
+	}); err == nil {
+		t.Fatal("duplicate override tools accepted")
+	}
+	if _, err := pipeline.Connect(context.Background(), Config{
+		Memory: memory,
+	}); err == nil {
+		t.Fatal("memory without session id accepted")
+	}
 }
