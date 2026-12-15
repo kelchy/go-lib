@@ -77,9 +77,10 @@ harness, e := agent.New(model,
   Use `agent.RedactObserver(obs)` to omit conversation IDs, tool names,
   tool call IDs and original error messages from agent spans.
 ```
-obs, e := otel.NewWithOptions(ctx, endpoint,
+// Endpoint and token come from OTEL_EXPORTER_OTLP_ENDPOINT and
+// OTEL_EXPORTER_OTLP_TOKEN; the service name is set in code.
+obs, e := otel.NewWithOptions(ctx, "",
         otel.WithServiceName("support-agent"),
-        otel.WithHeaders(map[string]string{"Authorization": "Basic ..."}),
 )
 defer obs.Shutdown(ctx)
 harness, e := agent.New(model,
@@ -101,14 +102,16 @@ harness, e := agent.New(model,
   dependency graph for all agent consumers, the same trade-off as
   `agent/mcp`)
 ```
+// Empty model = the connector's library DefaultModel; pass a model
+// name in code to override. API keys come from the environment.
 // either
-model, e := anthropic.New("", "claude-sonnet-4-5")
+model, e := anthropic.New("", "")
 // or
-model, e := openai.New("", "gpt-5")
+model, e := openai.New("", "")
 // or
-model, e := gemini.New("", "gemini-3.8-flash")
+model, e := gemini.New("", "")
 // or
-model, e := grok.New("", "grok-4.7")
+model, e := grok.New("", "")
 
 harness, e := agent.New(model,
         agent.WithSystemPrompt("You are a support agent."),
@@ -144,9 +147,9 @@ lead, e := agent.New(anthropicModel,
   as the text harness. See `example/voice`
   (`-provider openai`, `-provider grok`, `-provider gemini`)
 ```
-client, e := openaivoice.New("", "gpt-realtime") // agent/openai/voice
-// or grokvoice.New("", "grok-voice-latest")  // agent/grok/voice
-// or geminivoice.New("", "gemini-4-live")    // agent/gemini/voice
+client, e := openaivoice.New("", "") // agent/openai/voice, DefaultModel
+// or grokvoice.New("", "")          // agent/grok/voice
+// or geminivoice.New("", "")        // agent/gemini/voice
 session, e := client.Connect(ctx, voice.Config{
         Instructions: "You are a support agent.",
         Voice:        "marin",

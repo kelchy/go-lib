@@ -38,6 +38,10 @@ import (
 	"github.com/kelchy/go-lib/log"
 )
 
+// DefaultModel is the model New uses when model is empty, so a
+// project only names a model in code when it wants a different one.
+const DefaultModel = "gemini-4-live"
+
 const defaultEndpoint = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
 
 // Client is a Gemini Live connector. It is safe for concurrent use;
@@ -75,8 +79,8 @@ func WithLogger(logType string) Option {
 	return func(c *config) { c.logType = logType }
 }
 
-// New constructs the Gemini Live connector for model, for example
-// "gemini-4-live". An empty apiKey falls back to GEMINI_API_KEY, then
+// New constructs the Gemini Live connector for model. An empty model
+// uses DefaultModel; an empty apiKey falls back to GEMINI_API_KEY, then
 // GOOGLE_API_KEY.
 func New(apiKey, model string, opts ...Option) (*Client, error) {
 	cfg := config{endpoint: defaultEndpoint}
@@ -99,9 +103,7 @@ func New(apiKey, model string, opts ...Option) (*Client, error) {
 		return nil, err
 	}
 	if strings.TrimSpace(model) == "" {
-		err = errors.New("gemini model must not be empty")
-		l.Error("AGENT_VOICE_GEMINI_NEW", err)
-		return nil, err
+		model = DefaultModel
 	}
 	return &Client{
 		apiKey: apiKey, model: model, endpoint: cfg.endpoint,

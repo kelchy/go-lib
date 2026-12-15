@@ -30,6 +30,10 @@ import (
 	"github.com/kelchy/go-lib/log"
 )
 
+// DefaultModel is the model New uses when model is empty, so a
+// project only names a model in code when it wants a different one.
+const DefaultModel = "claude-sonnet-4-5"
+
 // Client is an Anthropic-backed agent.Model. It is safe for concurrent
 // use; per-conversation state lives in the harness, not here.
 type Client struct {
@@ -79,8 +83,8 @@ func WithLogger(logType string) Option {
 	return func(c *config) { c.logType = logType }
 }
 
-// New constructs the Anthropic connector for model, for example
-// "claude-sonnet-4-5". An empty apiKey falls back to ANTHROPIC_API_KEY.
+// New constructs the Anthropic connector for model. An empty model
+// uses DefaultModel; an empty apiKey falls back to ANTHROPIC_API_KEY.
 func New(apiKey, model string, opts ...Option) (*Client, error) {
 	cfg := config{maxTokens: 4096}
 	for _, opt := range opts {
@@ -99,9 +103,7 @@ func New(apiKey, model string, opts ...Option) (*Client, error) {
 		return nil, err
 	}
 	if strings.TrimSpace(model) == "" {
-		err = errors.New("anthropic model must not be empty")
-		l.Error("AGENT_ANTHROPIC_NEW", err)
-		return nil, err
+		model = DefaultModel
 	}
 	if cfg.maxTokens <= 0 {
 		err = errors.New("anthropic max tokens must be positive")
