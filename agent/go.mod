@@ -1,10 +1,11 @@
-//v0.1.8
+//v0.1.9
 module github.com/kelchy/go-lib/agent
 
 require (
 	github.com/anthropics/anthropic-sdk-go v1.84.0
 	github.com/coder/websocket v1.8.15
 	github.com/kelchy/go-lib/common v0.0.3
+	github.com/kelchy/go-lib/convex v0.1.1
 	github.com/kelchy/go-lib/log v0.0.10
 	github.com/kelchy/go-lib/mcp/client v0.1.1
 	github.com/modelcontextprotocol/go-sdk v1.9.1

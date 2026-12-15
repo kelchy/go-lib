@@ -58,6 +58,17 @@ researchTool := agent.AsTool("research", "research a topic", childHarness)
   mcp/client session's tools into `agent.Tool` values and can initialise a
   harness with them in one call. Import it only in projects that want MCP
   tools; see `mcp/README.md`.
+- Shared memory: `agent.NewInMemoryMemory()` keeps history in one
+  process, which breaks with multiple agent instances. The
+  `agent/convex` package stores it in Convex instead — one line plus
+  environment, with the Convex schema and functions prepped in go-lib
+  and embedded for extraction (`WriteTemplate`); deploying them needs
+  the project's own Convex CLI and auth. See `convex/README.md`
+```
+harness, e := agent.New(model,
+        agent.WithMemory(agentconvex.FromEnv()), // CONVEX_URL + CONVEX_DEPLOY_KEY
+)
+```
 - Observability: plug an observer in and the harness emits `invoke_agent`,
   `chat` and `execute_tool` spans plus token/duration metrics, following
   the OpenTelemetry GenAI semantic conventions. The otel module's
