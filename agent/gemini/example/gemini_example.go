@@ -15,13 +15,10 @@ import (
 )
 
 // Smoke test for the harness + Gemini connector: interactive CLI chat
-// with one tool. Requires GEMINI_API_KEY; model from GEMINI_MODEL.
+// with one tool. Requires GEMINI_API_KEY; the library DefaultModel
+// (gemini-3.8-flash) is used unless a model is named in code.
 func main() {
-	modelName := os.Getenv("GEMINI_MODEL")
-	if modelName == "" {
-		modelName = "gemini-3.8-flash"
-	}
-	model, err := gemini.New("", modelName)
+	model, err := gemini.New("", "")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -44,7 +41,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	fmt.Println("chat with", modelName, "- Ctrl-D to exit")
+	fmt.Println("chat with", model.Model(), "- Ctrl-D to exit")
 	scanner := bufio.NewScanner(os.Stdin)
 	for {
 		fmt.Print("> ")

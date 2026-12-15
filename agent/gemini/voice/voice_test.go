@@ -85,8 +85,8 @@ func TestNew(t *testing.T) {
 	if _, err := New("", "gemini-4-live"); err == nil {
 		t.Fatal("empty key")
 	}
-	if _, err := New("key", " "); err == nil {
-		t.Fatal("empty model")
+	if client, err := New("key", ""); err != nil || client.Model() != DefaultModel {
+		t.Fatalf("default model client = %v, %v", client, err)
 	}
 	if _, err := New("key", "m", WithLogger("bogus")); err == nil {
 		t.Fatal("bad logger")

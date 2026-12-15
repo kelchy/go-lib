@@ -15,13 +15,10 @@ import (
 )
 
 // Smoke test for the harness + Anthropic connector: interactive CLI chat
-// with one tool. Requires ANTHROPIC_API_KEY; model from ANTHROPIC_MODEL.
+// with one tool. Requires ANTHROPIC_API_KEY; the library DefaultModel
+// (claude-sonnet-4-5) is used unless a model is named in code.
 func main() {
-	modelName := os.Getenv("ANTHROPIC_MODEL")
-	if modelName == "" {
-		modelName = "claude-sonnet-4-5"
-	}
-	model, err := anthropic.New("", modelName)
+	model, err := anthropic.New("", "")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -44,7 +41,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	fmt.Println("chat with", modelName, "- Ctrl-D to exit")
+	fmt.Println("chat with", model.Model(), "- Ctrl-D to exit")
 	scanner := bufio.NewScanner(os.Stdin)
 	for {
 		fmt.Print("> ")

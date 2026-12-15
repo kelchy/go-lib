@@ -36,6 +36,10 @@ import (
 	"google.golang.org/genai"
 )
 
+// DefaultModel is the model New uses when model is empty, so a
+// project only names a model in code when it wants a different one.
+const DefaultModel = "gemini-3.8-flash"
+
 // Client is a Gemini-backed agent.Model. It is safe for concurrent
 // use; per-conversation state lives in the harness, not here.
 type Client struct {
@@ -90,8 +94,8 @@ func WithLogger(logType string) Option {
 	return func(c *config) { c.logType = logType }
 }
 
-// New constructs the Gemini connector for model, for example
-// "gemini-3.8-flash". An empty apiKey falls back to GEMINI_API_KEY,
+// New constructs the Gemini connector for model. An empty model
+// uses DefaultModel; an empty apiKey falls back to GEMINI_API_KEY,
 // then GOOGLE_API_KEY, the two variables the Gen AI SDK reads.
 func New(apiKey, model string, opts ...Option) (*Client, error) {
 	cfg := config{maxTokens: 4096}
@@ -114,9 +118,7 @@ func New(apiKey, model string, opts ...Option) (*Client, error) {
 		return nil, err
 	}
 	if strings.TrimSpace(model) == "" {
-		err = errors.New("gemini model must not be empty")
-		l.Error("AGENT_GEMINI_NEW", err)
-		return nil, err
+		model = DefaultModel
 	}
 	if cfg.maxTokens <= 0 {
 		err = errors.New("gemini max tokens must be positive")

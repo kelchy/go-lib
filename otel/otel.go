@@ -6,7 +6,9 @@
 // Projects choose whether to use it: packages that accept an observer
 // default to a no-op, and only projects that construct this singleton
 // import OpenTelemetry. Point the endpoint at any OTLP/HTTP collector,
-// for example Grafana Cloud's OTLP gateway with an Authorization header.
+// for example Grafana Cloud's OTLP gateway; set
+// OTEL_EXPORTER_OTLP_TOKEN to the base64 credential and the
+// singleton sends it as the Authorization header.
 //
 // Logging follows the other modules: uppercase OTEL_* scopes through
 // github.com/kelchy/go-lib/log.
@@ -84,8 +86,8 @@ func WithServiceVersion(version string) Option {
 	return func(c *config) { c.serviceVersion = version }
 }
 
-// WithHeaders sets exporter headers, for example an Authorization header
-// for Grafana Cloud. They merge over OTEL_EXPORTER_OTLP_HEADERS.
+// WithHeaders sets exporter headers. They merge over
+// OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_TOKEN.
 func WithHeaders(headers map[string]string) Option {
 	return func(c *config) { c.headers = headers }
 }
@@ -274,6 +276,12 @@ func mergeHeaders(optionHeaders map[string]string) (map[string]string, error) {
 			}
 			headers[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
+	}
+	if token := strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_TOKEN")); token != "" {
+		// The token is the base64 credential only; the library adds
+		// the scheme, so projects never format an Authorization
+		// header by hand.
+		headers["Authorization"] = "Basic " + token
 	}
 	for k, v := range optionHeaders {
 		headers[k] = v
