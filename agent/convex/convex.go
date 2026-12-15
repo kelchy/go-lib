@@ -39,6 +39,7 @@
 package agentconvex
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -512,7 +513,8 @@ func sameMessage(a, b agent.Message) bool {
 	for i := range a.ToolCalls {
 		if a.ToolCalls[i].ID != b.ToolCalls[i].ID ||
 			a.ToolCalls[i].Name != b.ToolCalls[i].Name ||
-			string(a.ToolCalls[i].Arguments) != string(b.ToolCalls[i].Arguments) {
+			string(a.ToolCalls[i].Arguments) != string(b.ToolCalls[i].Arguments) ||
+			!bytes.Equal(a.ToolCalls[i].Signature, b.ToolCalls[i].Signature) {
 			return false
 		}
 	}

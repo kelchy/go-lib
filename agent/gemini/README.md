@@ -24,7 +24,7 @@ Logging uses uppercase `AGENT_GEMINI_*` scopes through the log module.
 - Construct the connector (empty key falls back to `GEMINI_API_KEY`,
   then `GOOGLE_API_KEY`) and plug it into the harness
 ```
-model, e := gemini.New("", "gemini-3.8-flash")
+model, e := gemini.New("", "gemini-3.5-flash-lite")
 harness, e := agent.New(model,
         agent.WithSystemPrompt("You are a support agent."),
         agent.WithTools(...),
@@ -54,7 +54,7 @@ model, e := anthropic.New("", "claude-sonnet-4-5")
 // or
 model, e := openai.New("", "gpt-5")
 // or
-model, e := gemini.New("", "gemini-3.8-flash")
+model, e := gemini.New("", "gemini-3.5-flash-lite")
 
 harness, e := agent.New(model, agent.WithTools(...))
 ```

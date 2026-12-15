@@ -16,7 +16,7 @@ import (
 
 // Smoke test for the harness + Gemini connector: interactive CLI chat
 // with one tool. Requires GEMINI_API_KEY; the library DefaultModel
-// (gemini-3.8-flash) is used unless a model is named in code.
+// (gemini-3.5-flash-lite) is used unless a model is named in code.
 func main() {
 	model, err := gemini.New("", "")
 	if err != nil {
