@@ -11,8 +11,10 @@ import { v } from "convex/values";
 // Messages are append-only, one document each. Save has two modes:
 // - "append": insert messages whose hash is not stored yet, after the
 //   current tail. Two instances appending concurrently both keep
-//   their turns (order is save order); a retried save inserts nothing
-//   twice.
+//   their turns (order is save order). The Go adapter reconciles a
+//   save that has no loaded snapshot against the stored history
+//   before appending, so a retried save inserts nothing twice even
+//   after a concurrent append.
 // - "replace": rewrite the whole history (compaction, clear), but
 //   only if the stored history still matches expectedCount and
 //   expectedLastHash; otherwise return { status: "conflict" } and

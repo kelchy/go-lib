@@ -2,10 +2,11 @@
 // prepped Convex schema/functions, deploy them, set the environment,
 // and add one line to the harness.
 //
-//	go run ./example -write-template ./convex   # once, in your project
-//	npx convex deploy                            # your Convex CLI/auth
+//	go run github.com/kelchy/go-lib/agent/convex/example@v0.1.9 -write-template ./convex
+//	npx convex deploy # your Convex CLI/auth
 //	CONVEX_URL=https://<deployment>.convex.cloud \
-//	CONVEX_DEPLOY_KEY=<deploy key> go run ./example
+//	CONVEX_DEPLOY_KEY=<deploy key> \
+//	go run github.com/kelchy/go-lib/agent/convex/example@v0.1.9
 package main
 
 import (
@@ -15,7 +16,7 @@ import (
 	"log"
 
 	"github.com/kelchy/go-lib/agent"
-	agentconvex "github.com/kelchy/go-lib/agent/convex"
+	agentconvex "scratch/convexmemory/agentconvex"
 )
 
 // echoModel is a stand-in provider adapter.
