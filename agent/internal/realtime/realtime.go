@@ -33,11 +33,12 @@ const (
 
 // Provider describes one realtime provider for the wrappers.
 type Provider struct {
-	Name     string // span/log identity, for example "openai"
-	Endpoint string
-	EnvKeys  []string // api key environment fallbacks, in order
-	Flavor   Flavor
-	LogScope string // for example AGENT_VOICE_OPENAI
+	Name         string // span/log identity, for example "openai"
+	DefaultModel string // model used when New's model is empty
+	Endpoint     string
+	EnvKeys      []string // api key environment fallbacks, in order
+	Flavor       Flavor
+	LogScope     string // for example AGENT_VOICE_OPENAI
 }
 
 // Client is a realtime voice connector.
@@ -74,8 +75,9 @@ func WithLogger(logType string) Option {
 	return func(c *config) { c.logType = logType }
 }
 
-// New constructs a connector for provider and model. An empty apiKey
-// falls back to the provider's environment variables.
+// New constructs a connector for provider and model. An empty model
+// uses provider.DefaultModel; an empty apiKey falls back to the
+// provider's environment variables.
 func New(provider Provider, apiKey, model string, opts ...Option) (*Client, error) {
 	cfg := config{endpoint: provider.Endpoint}
 	for _, opt := range opts {
@@ -98,9 +100,7 @@ func New(provider Provider, apiKey, model string, opts ...Option) (*Client, erro
 		return nil, err
 	}
 	if strings.TrimSpace(model) == "" {
-		err = fmt.Errorf("%s model must not be empty", provider.Name)
-		l.Error(provider.LogScope+"_NEW", err)
-		return nil, err
+		model = provider.DefaultModel
 	}
 	return &Client{
 		provider: provider, apiKey: apiKey, model: model,

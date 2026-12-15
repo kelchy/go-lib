@@ -28,6 +28,10 @@ import (
 	"github.com/kelchy/go-lib/agent/internal/realtime"
 )
 
+// DefaultModel is the model New uses when model is empty, so a
+// project only names a model in code when it wants a different one.
+const DefaultModel = "grok-voice-latest"
+
 // Client is a Grok realtime voice connector. It is safe for
 // concurrent use; per-conversation state lives in the session.
 type Client = realtime.Client
@@ -44,14 +48,15 @@ func WithHTTPClient(client *http.Client) Option { return realtime.WithHTTPClient
 // WithLogger changes the logger mode.
 func WithLogger(logType string) Option { return realtime.WithLogger(logType) }
 
-// New constructs the Grok realtime connector for model, for example
-// "grok-voice-latest". An empty apiKey falls back to XAI_API_KEY.
+// New constructs the Grok realtime connector for model. An empty
+// model uses DefaultModel; an empty apiKey falls back to XAI_API_KEY.
 func New(apiKey, model string, opts ...Option) (*Client, error) {
 	return realtime.New(realtime.Provider{
-		Name:     "grok",
-		Endpoint: "wss://api.x.ai/v1/realtime",
-		EnvKeys:  []string{"XAI_API_KEY"},
-		Flavor:   realtime.Grok,
-		LogScope: "AGENT_VOICE_GROK",
+		Name:         "grok",
+		DefaultModel: DefaultModel,
+		Endpoint:     "wss://api.x.ai/v1/realtime",
+		EnvKeys:      []string{"XAI_API_KEY"},
+		Flavor:       realtime.Grok,
+		LogScope:     "AGENT_VOICE_GROK",
 	}, apiKey, model, opts...)
 }

@@ -16,18 +16,20 @@ Logging uses uppercase `OTEL_*` scopes through the log module.
 - Initialise once with the collector base endpoint; the same endpoint and
   options return the same singleton, different credentials never share one
 ```
-obs, e := otel.NewWithOptions(ctx, "https://otlp-gateway-prod-xxx.grafana.net/otlp",
+// OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_TOKEN (the
+// base64 credential only) come from the environment; the service
+// name is set in code.
+obs, e := otel.NewWithOptions(ctx, "",
         otel.WithServiceName("support-agent"),
-        otel.WithHeaders(map[string]string{
-                "Authorization": "Basic " + base64(instanceID + ":" + token),
-        }),
 )
 defer obs.Shutdown(ctx)
 ```
-- Empty endpoint, service name and headers fall back to
-  `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME` and
-  `OTEL_EXPORTER_OTLP_HEADERS`. Traces go to `<endpoint>/v1/traces`,
-  metrics to `<endpoint>/v1/metrics`.
+- An empty endpoint falls back to `OTEL_EXPORTER_OTLP_ENDPOINT`, and
+  `OTEL_EXPORTER_OTLP_TOKEN` (base64 credential only, no scheme) is
+  sent as the `Authorization: Basic` header. The standard
+  `OTEL_SERVICE_NAME` and `OTEL_EXPORTER_OTLP_HEADERS` fallbacks also
+  work, and `WithHeaders` merges over both. Traces go to
+  `<endpoint>/v1/traces`, metrics to `<endpoint>/v1/metrics`.
 - Plug it into packages that accept an observer
 ```
 harness, e := agent.New(model, agent.WithObserver(obs), ...)

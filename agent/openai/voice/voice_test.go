@@ -11,10 +11,10 @@ func TestNew(t *testing.T) {
 		t.Fatal("empty key")
 	}
 	t.Setenv("OPENAI_API_KEY", "env-key")
-	client, err := New("", "gpt-realtime",
+	client, err := New("", "",
 		WithBaseURL("wss://example.invalid/v1/realtime"),
 		WithHTTPClient(http.DefaultClient), WithLogger(""))
-	if err != nil || client.Model() != "gpt-realtime" {
+	if err != nil || client.Model() != DefaultModel {
 		t.Fatalf("client %v", err)
 	}
 }

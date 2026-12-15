@@ -64,12 +64,12 @@ func startServer(t *testing.T, script []string) (*fakeServer, string) {
 }
 
 func openAIProvider() Provider {
-	return Provider{Name: "openai", Endpoint: "wss://example.invalid/v1/realtime",
+	return Provider{Name: "openai", DefaultModel: "gpt-realtime", Endpoint: "wss://example.invalid/v1/realtime",
 		EnvKeys: []string{"TEST_OPENAI_KEY"}, Flavor: OpenAI, LogScope: "AGENT_VOICE_OPENAI"}
 }
 
 func grokProvider() Provider {
-	return Provider{Name: "grok", Endpoint: "wss://example.invalid/v1/realtime",
+	return Provider{Name: "grok", DefaultModel: "grok-voice-latest", Endpoint: "wss://example.invalid/v1/realtime",
 		EnvKeys: []string{"TEST_XAI_KEY"}, Flavor: Grok, LogScope: "AGENT_VOICE_GROK"}
 }
 
@@ -96,8 +96,8 @@ func TestNew(t *testing.T) {
 	if _, err := New(openAIProvider(), "", "gpt-realtime"); err == nil {
 		t.Fatal("empty key")
 	}
-	if _, err := New(openAIProvider(), "key", " "); err == nil {
-		t.Fatal("empty model")
+	if client, err := New(openAIProvider(), "key", ""); err != nil || client.Model() != "gpt-realtime" {
+		t.Fatalf("default model client = %v, %v", client, err)
 	}
 	if _, err := New(openAIProvider(), "key", "m", WithLogger("bogus")); err == nil {
 		t.Fatal("bad logger")
