@@ -2,6 +2,7 @@ package text
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"strings"
@@ -13,9 +14,15 @@ import (
 	"github.com/kelchy/go-lib/common"
 )
 
-type fakeModel struct{ err error }
+type fakeModel struct {
+	err error
+	req *agent.Request
+}
 
 func (m fakeModel) Complete(_ context.Context, req agent.Request) (agent.Response, error) {
+	if m.req != nil {
+		*m.req = req
+	}
 	if m.err != nil {
 		return agent.Response{}, m.err
 	}
@@ -262,4 +269,63 @@ func TestBridgeSendErrorAndSpan(t *testing.T) {
 	end(errors.New("span err"))
 	_, end2 := sessionSpan(context.Background(), Config{AgentName: "x"})
 	end2(nil)
+}
+
+func TestPipelineConfigOverrides(t *testing.T) {
+	var req agent.Request
+	h, err := agent.New(fakeModel{req: &req},
+		agent.WithSystemPrompt("harness prompt"),
+		agent.WithTools(agent.FuncTool{ToolName: "harness_tool",
+			Fn: func(context.Context, json.RawMessage) (string, error) { return "", nil }}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := NewPipeline(h)
+	memory := agent.NewInMemoryMemory()
+	s, err := p.Connect(context.Background(), Config{
+		Instructions: "session prompt",
+		Tools:        []agent.Tool{},
+		Approval: func(context.Context, agent.ToolCall) (bool, error) {
+			return false, nil
+		},
+		Memory: memory, SessionID: "s1", AgentName: "demo",
+		CaptureContent: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if err := s.SendText(context.Background(), "hello"); err != nil {
+		t.Fatal(err)
+	}
+	collect(t, s, EventTurnComplete)
+	if req.System != "session prompt" || len(req.Tools) != 0 {
+		t.Fatalf("override request %+v", req)
+	}
+	if saved, _ := memory.Load(context.Background(), "s1"); len(saved) != 2 {
+		t.Fatalf("session memory %v", saved)
+	}
+	// Invalid override tools fail Connect instead of being ignored.
+	bad := agent.FuncTool{Fn: func(context.Context, json.RawMessage) (string, error) { return "", nil }}
+	if _, err := p.Connect(context.Background(), Config{
+		Tools: []agent.Tool{bad},
+	}); err == nil {
+		t.Fatal("unnamed override tool accepted")
+	}
+}
+
+func TestBridgeBlankMessage(t *testing.T) {
+	s := session(t, fakeModel{})
+	defer func() { _ = s.Close() }()
+	ch := &fakeChannel{
+		in:      []Message{{Text: "  "}, {Text: "hi"}, {Text: ""}},
+		readErr: io.EOF,
+	}
+	if err := Bridge(context.Background(), ch, s); err != nil {
+		t.Fatal(err)
+	}
+	if len(ch.out) != 1 || ch.out[0].Text != "echo: hi" {
+		t.Fatalf("out %+v", ch.out)
+	}
 }

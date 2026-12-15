@@ -86,19 +86,25 @@ type Session interface {
 }
 
 // Config is the per-session setup a project supplies at Connect,
-// mirroring voice.Config. In pipeline mode the harness already
-// carries Instructions, Tools, Approval and Memory, so those fields
-// are ignored there; they are part of the contract for provider-
-// native sessions.
+// mirroring voice.Config. Fields that are set override the
+// pipeline's harness for this session only (the harness is cloned,
+// see agent.Harness.With); unset fields keep the harness's own, so
+// a project configures shared defaults once on the harness and
+// per-conversation differences here. Nothing set here is ignored.
 type Config struct {
 	// Instructions is the system prompt for the conversation.
+	// Empty keeps the harness's.
 	Instructions string
-	// Tools the agent may call.
+	// Tools the agent may call, replacing the harness's tool set
+	// for this session. Nil keeps the harness's; an empty non-nil
+	// slice means no tools.
 	Tools []agent.Tool
-	// Approval gates tool calls. Nil allows every call.
+	// Approval gates tool calls. Nil keeps the harness's policy
+	// (which allows every call unless the harness sets one).
 	Approval agent.ApprovalFunc
 	// Memory is the session history store, for example
-	// agentconvex.FromEnv().
+	// agentconvex.FromEnv(), replacing the harness's for this
+	// session. History is keyed by SessionID.
 	Memory agent.Memory
 	// Observer receives session spans. Nil emits nothing.
 	Observer common.Observer

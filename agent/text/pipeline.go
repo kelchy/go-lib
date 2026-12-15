@@ -48,14 +48,17 @@ func NewPipeline(harness *agent.Harness, opts ...PipelineOption) (*Pipeline, err
 	return &Pipeline{harness: harness, log: l}, nil
 }
 
-// Connect starts one pipeline conversation. Config.Instructions,
-// Tools, Approval and Memory are ignored — the harness already
-// carries them; Observer, CaptureContent, AgentName and SessionID
-// apply.
+// Connect starts one pipeline conversation. Config fields that
+// are set override the harness for this session only; see Config.
 func (p *Pipeline) Connect(ctx context.Context, cfg Config) (Session, error) {
+	harness, err := sessionHarness(p.harness, cfg)
+	if err != nil {
+		p.log.Error("AGENT_TEXT_CONNECT", err)
+		return nil, err
+	}
 	spanCtx, endSpan := sessionSpan(ctx, cfg)
 	s := &pipelineSession{
-		pipeline: p, cfg: cfg,
+		pipeline: p, harness: harness, cfg: cfg,
 		events: make(chan Event, 64), endSpan: endSpan,
 	}
 	s.ctx, s.cancel = context.WithCancel(spanCtx)
@@ -66,6 +69,7 @@ func (p *Pipeline) Connect(ctx context.Context, cfg Config) (Session, error) {
 
 type pipelineSession struct {
 	pipeline *Pipeline
+	harness  *agent.Harness
 	cfg      Config
 	events   chan Event
 	endSpan  func(error)
@@ -140,7 +144,7 @@ func (s *pipelineSession) respond(ctx context.Context, input string) {
 			common.StringAttr("gen_ai.input.messages", truncate(input)))
 		defer span.End()
 	}
-	result, err := s.pipeline.harness.RunSession(ctx, s.cfg.SessionID, input)
+	result, err := s.harness.RunSession(ctx, s.cfg.SessionID, input)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.pipeline.log.Error("AGENT_TEXT_TURN", err)
@@ -151,4 +155,35 @@ func (s *pipelineSession) respond(ctx context.Context, input string) {
 	s.emit(Event{Type: EventAgentMessage, Text: result.Text})
 	usage := result.Usage
 	s.emit(Event{Type: EventTurnComplete, Usage: &usage})
+}
+
+// sessionHarness clones harness with the Config overrides that are
+// set, or returns it unchanged when none are.
+func sessionHarness(harness *agent.Harness, cfg Config) (*agent.Harness, error) {
+	var opts []agent.Option
+	if cfg.Instructions != "" {
+		opts = append(opts, agent.WithSystemPrompt(cfg.Instructions))
+	}
+	if cfg.Tools != nil {
+		opts = append(opts, agent.WithToolSet(cfg.Tools...))
+	}
+	if cfg.Approval != nil {
+		opts = append(opts, agent.WithApproval(cfg.Approval))
+	}
+	if cfg.Memory != nil {
+		opts = append(opts, agent.WithMemory(cfg.Memory))
+	}
+	if cfg.Observer != nil {
+		opts = append(opts, agent.WithObserver(cfg.Observer))
+	}
+	if cfg.AgentName != "" {
+		opts = append(opts, agent.WithAgentName(cfg.AgentName))
+	}
+	if cfg.CaptureContent {
+		opts = append(opts, agent.WithCaptureContent(true))
+	}
+	if len(opts) == 0 {
+		return harness, nil
+	}
+	return harness.With(opts...)
 }
