@@ -1,8 +1,9 @@
-//v0.1.7
+//v0.1.8
 module github.com/kelchy/go-lib/agent
 
 require (
 	github.com/anthropics/anthropic-sdk-go v1.84.0
+	github.com/coder/websocket v1.8.15
 	github.com/kelchy/go-lib/common v0.0.3
 	github.com/kelchy/go-lib/log v0.0.10
 	github.com/kelchy/go-lib/mcp/client v0.1.1
@@ -18,7 +19,6 @@ require (
 	github.com/bahlo/generic-list-go v0.2.0 // indirect
 	github.com/buger/jsonparser v1.1.2 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
-	github.com/coder/websocket v1.8.15 // indirect
 	github.com/go-logr/logr v1.4.3 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/golang/groupcache v0.0.0-20210331224755-41bb18bfe9da // indirect
