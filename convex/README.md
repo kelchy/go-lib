@@ -60,5 +60,42 @@ Convex, e := convex.NewWithOptions(ctx, uri, convex.WithAdminAuth(deployKey, nil
         e = Convex.Close(ctx)
 ```
 
-Queries are not reactive over HTTP; for live subscriptions use a Convex
-client with a WebSocket sync engine in the frontend.
+- Live subscriptions (opt-in): `Subscribe` opens one shared WebSocket sync
+  connection, lazily on first use, and pushes the latest query result
+  whenever it changes. Nothing changes unless `Subscribe` is called; HTTP
+  calls are unaffected. Constrain delivery with query args — the server
+  only re-runs and pushes a query when a write overlaps what that query
+  read, so other subscribers are not notified:
+```
+        sub, e := Convex.Subscribe(ctx, "inbox:pending", convex.Args{"ownerId": "owner-1"})
+        defer sub.Close()
+        for update := range sub.Updates() {
+                if update.Err != nil { /* query function failed */ }
+                // update.Value is the latest result snapshot
+        }
+```
+  For a session owner waiting on incoming messages, subscribe once per
+  owner and claim each pending row by mutation; the claim write re-runs
+  the query, so the next snapshot no longer contains the claimed row:
+```
+        for update := range sub.Updates() {
+                var pending []struct{ ID string `json:"_id"` }
+                if err := update.Decode(&pending); err != nil { continue }
+                for _, row := range pending {
+                        _, _ = Convex.Mutation(ctx, "inbox:claim", convex.Args{"id": row.ID})
+                }
+        }
+```
+  `SubscribeInto[T]` decodes each snapshot into `T`. Semantics are
+  latest-value snapshots, not an event stream: intermediate results may
+  coalesce, so model work as rows a query returns (for example pending
+  inbox rows claimed by mutation), not as events that must each be seen.
+  Identical path+args subscriptions share one server query; the socket
+  reconnects with backoff and resubscribes; ending the `Subscribe` context,
+  `Subscription.Close`, or `Client.Close` unsubscribes. A fatal or auth
+  error from the server is delivered as an update with `Err` set before
+  the socket reconnects, so a bad key is visible in-band.
+  Caveat: subscriptions speak Convex's sync WebSocket protocol
+  (`/api/<clientVersion>/sync`), which is not a documented public API. The
+  client version is pinned in code and covered by fake-server tests, but
+  protocol drift is a maintenance cost to accept before depending on it.
