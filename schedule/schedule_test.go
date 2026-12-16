@@ -22,6 +22,15 @@ func TestOnce(t *testing.T) {
 	}
 }
 
+func TestOnceMonotonic(t *testing.T) {
+	at := time.Now().Add(time.Second)
+	got, ok := schedule.Once(at, time.Now())
+	want := at.Round(0)
+	if !ok || got != want {
+		t.Fatalf("got %v, %t, want wall-only %v, true", got, ok, want)
+	}
+}
+
 func TestEvery(t *testing.T) {
 	start := time.Date(2026, 5, 1, 9, 0, 0, 123, time.FixedZone("west", -7*3600))
 	for _, tc := range []struct {
@@ -53,6 +62,17 @@ func TestEveryLongSpan(t *testing.T) {
 	got, ok := schedule.Every(time.Time{}, 24*time.Hour, cutoff)
 	if !ok || got != cutoff.Add(12*time.Hour) {
 		t.Fatalf("got %v, %t, want next midnight", got, ok)
+	}
+}
+
+func TestEveryMonotonic(t *testing.T) {
+	start := time.Now().Round(0).Add(-time.Hour)
+	cutoff := time.Now()
+	wallCutoff := cutoff.Round(0)
+	got, ok := schedule.Every(start, time.Hour, cutoff)
+	want := wallCutoff.Add(time.Hour - wallCutoff.Sub(start)%time.Hour)
+	if !ok || got != want {
+		t.Fatalf("got %v, %t, want wall-only %v, true", got, ok, want)
 	}
 }
 

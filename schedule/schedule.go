@@ -21,6 +21,7 @@ func Once(at, cutoff time.Time) (time.Time, bool) {
 // Intervals measure elapsed time, so an hourly sequence skips missing local
 // hours and includes both instants of a repeated hour during DST changes.
 func Every(start time.Time, interval time.Duration, cutoff time.Time) (time.Time, bool) {
+	cutoff = cutoff.Round(0)
 	if interval <= 0 {
 		return time.Time{}, false
 	}
