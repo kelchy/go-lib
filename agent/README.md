@@ -33,6 +33,15 @@ result, e := harness.Run(ctx, "summarise today's alerts")
 ```
 result, e := harness.RunSession(ctx, sessionID, input)
 ```
+- Per-session variants clone the harness instead of rebuilding it:
+  options replace the setting they name (`WithTools` adds,
+  `WithToolSet` replaces), the original is unchanged
+```
+sessionHarness, e := harness.With(
+        agent.WithSystemPrompt("You are a billing agent."),
+        agent.WithMemory(agentconvex.FromEnv()),
+)
+```
 - Policy: approve or deny tool calls before they run; a denial is fed back
   to the model, and tool errors likewise never kill the run
 ```
@@ -53,20 +62,34 @@ researchTool := agent.AsTool("research", "research a topic", childHarness)
 ```
 - A tool is any implementation of `agent.Tool`; `agent.FuncTool` adapts a
   function. A model is any implementation of `agent.Model`; provider
-  adapters live in sibling modules.
+  connectors are packages in this module, opt-in by import.
 - MCP tools: the `agent/mcp` package, part of this module, adapts an
   mcp/client session's tools into `agent.Tool` values and can initialise a
   harness with them in one call. Import it only in projects that want MCP
   tools; see `mcp/README.md`.
+- Shared memory: `agent.NewInMemoryMemory()` keeps history in one
+  process, which breaks with multiple agent instances. The
+  `agent/convex` package stores it in Convex instead — one line plus
+  environment, with the Convex schema and functions prepped in go-lib
+  and embedded for extraction (`WriteTemplate`); deploying them needs
+  the project's own Convex CLI and auth. See `convex/README.md`
+```
+harness, e := agent.New(model,
+        agent.WithMemory(agentconvex.FromEnv()), // CONVEX_URL + CONVEX_DEPLOY_KEY
+)
+```
 - Observability: plug an observer in and the harness emits `invoke_agent`,
   `chat` and `execute_tool` spans plus token/duration metrics, following
   the OpenTelemetry GenAI semantic conventions. The otel module's
   singleton implements `common.Observer`; without one, nothing is emitted
-  and no OpenTelemetry code is imported
+  and no OpenTelemetry code is imported.
+  Use `agent.RedactObserver(obs)` to omit conversation IDs, tool names,
+  tool call IDs and original error messages from agent spans.
 ```
-obs, e := otel.NewWithOptions(ctx, endpoint,
+// Endpoint and token come from OTEL_EXPORTER_OTLP_ENDPOINT and
+// OTEL_EXPORTER_OTLP_TOKEN; the service name is set in code.
+obs, e := otel.NewWithOptions(ctx, "",
         otel.WithServiceName("support-agent"),
-        otel.WithHeaders(map[string]string{"Authorization": "Basic ..."}),
 )
 defer obs.Shutdown(ctx)
 harness, e := agent.New(model,
@@ -78,3 +101,91 @@ harness, e := agent.New(model,
 ```
   Content capture (prompts, tool arguments/results) is off by default;
   `agent.WithCaptureContent(true)` opts in, with truncation.
+
+- Choosing a provider: `agent/anthropic`, `agent/openai`, `agent/gemini` and
+  `agent/grok` have the
+  same constructor shape, `New(apiKey, model, opts...)` returning an
+  `agent.Model`, so the choice is one line and the harness is identical
+  either way. Import only the connector you use; the core package
+  imports no provider SDK (a connector's SDK does enter this module's
+  dependency graph for all agent consumers, the same trade-off as
+  `agent/mcp`)
+```
+// Empty model = the connector's library DefaultModel; pass a model
+// name in code to override. API keys come from the environment.
+// either
+model, e := anthropic.New("", "")
+// or
+model, e := openai.New("", "")
+// or
+model, e := gemini.New("", "")
+// or
+model, e := grok.New("", "")
+
+harness, e := agent.New(model,
+        agent.WithSystemPrompt("You are a support agent."),
+        agent.WithTools(...),
+)
+```
+- Using several providers is several harnesses in one program — pick
+  any subset: the first leads, the rest plug in as subagent tools. See
+  `example/providers` for a runnable version
+  (`-providers anthropic`, `-providers anthropic,openai`,
+  `-providers anthropic,openai,gemini,grok`)
+```
+child, e := agent.New(openaiModel,
+        agent.WithSystemPrompt("You are a research subagent."))
+lead, e := agent.New(anthropicModel,
+        agent.WithTools(agent.AsTool("openai_research",
+                "Ask the OpenAI subagent to research a question", child)))
+```
+- Voice: `agent/voice` is the realtime voice layer — one
+  `voice.Session` interface over speech-to-speech providers
+  (`agent/openai/voice`, `agent/grok/voice`, `agent/gemini/voice`,
+  same `New(apiKey, model, opts...)` shape, one-line choice) and over
+  a pipeline (`voice.NewPipeline(harness, stt, tts)`: speech-to-text
+  -> text harness -> text-to-speech, so any text model works for
+  voice). The library owns no transport: a project feeds caller audio
+  with `SendAudio`, plays `EventAudio` back, and maps its own media
+  transport onto those directions, or uses `voice.Bridge` for
+  frame-based transports (barge-in flush included). Audio formats
+  convert at the edges (`voice.PCM16Format`, `voice.MuLawFormat`,
+  `voice.ALawFormat`, `voice.Convert`), so a telephony transport can
+  stay in G.711 while providers speak PCM16. Tool calls execute
+  through the same `agent.Tool` values, approval policy and observer
+  as the text harness. `Config.Memory` (with `SessionID`) gives a
+  session history with no project wiring: realtime connectors load
+  the last 20 stored turns into the instructions at Connect and save
+  each final transcript back; the pipeline hands the store to its
+  harness, which loads/saves the full history per turn. Config
+  fields set at Connect override the pipeline harness for that
+  session (instructions, tools, approval, memory, observer) —
+  nothing set is ignored. See `example/voice`
+  (`-provider openai`, `-provider grok`, `-provider gemini`)
+```
+client, e := openaivoice.New("", "") // agent/openai/voice, DefaultModel
+// or grokvoice.New("", "")          // agent/grok/voice
+// or geminivoice.New("", "")        // agent/gemini/voice
+session, e := client.Connect(ctx, voice.Config{
+        Instructions: "You are a support agent.",
+        Voice:        "marin",
+        Tools:        tools,
+        Memory:       agentconvex.FromEnv(), // optional, needs SessionID
+        SessionID:    threadID,
+        InputFormat:  voice.MuLawFormat(), // telephony in
+        OutputFormat: voice.MuLawFormat(), // telephony out
+})
+e = voice.Bridge(ctx, media, session, voice.MuLawFormat())
+```
+- Text: `agent/text` is the messaging layer — one `text.Session`
+  interface over text channels (SMS, RCS, iMessage), mirroring
+  voice. The library owns no transport or provider connector: a
+  project implements `text.Channel` over its own transport (for
+  example a REST client to a messaging gateway) and `text.Bridge`
+  pumps messages between channel and session. Pipeline mode
+  (`text.NewPipeline(harness)`) runs each inbound message through
+  the harness, so any text model works; `text.Config` fields set at
+  Connect (instructions, tools, approval, memory, observer)
+  override the harness for that session, unset fields keep the
+  harness's. Built-in channels: stdin/stdout and a REST gateway
+  (webhook in, POST out). See `text/example`.

@@ -39,11 +39,16 @@ const (
 	RoleTool      Role = "tool"
 )
 
-// ToolCall is a model-requested tool invocation.
+// ToolCall is a model-requested tool invocation. Signature is opaque
+// provider data attached to the call (for example a reasoning
+// signature some providers require echoed back with the call in later
+// turns); the harness and tools never interpret it, but it must
+// round-trip through memory unchanged.
 type ToolCall struct {
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments,omitempty"`
+	Signature []byte          `json:"signature,omitempty"`
 }
 
 // Message is one conversation turn. Tool results use RoleTool with
@@ -232,9 +237,17 @@ func WithInstructionsFile(path string) Option {
 	}
 }
 
-// WithTools registers tools the model may call.
+// WithTools registers tools the model may call. On a Harness.With
+// clone it adds to the tools the harness already carries.
 func WithTools(tools ...Tool) Option {
 	return func(c *config) { c.tools = append(c.tools, tools...) }
+}
+
+// WithToolSet replaces the tool set: the model may call exactly
+// these tools. Unlike WithTools it discards tools registered by
+// earlier options (or carried by the harness being cloned).
+func WithToolSet(tools ...Tool) Option {
+	return func(c *config) { c.tools = append([]Tool(nil), tools...) }
 }
 
 // WithMaxSteps caps model invocations per run (default 25).
@@ -318,6 +331,43 @@ func New(model Model, opts ...Option) (*Harness, error) {
 	if err != nil {
 		return nil, err
 	}
+	return build(model, cfg, l)
+}
+
+// With returns a copy of the harness with opts applied over its
+// current configuration, leaving the original unchanged: a
+// per-session variant (different prompt, tools, approval or memory)
+// without rebuilding the model wiring. Options replace the setting
+// they name, except WithTools, which adds to the carried tools;
+// WithToolSet replaces them. The copy shares the model, logger and
+// any setting no option names.
+func (h *Harness) With(opts ...Option) (*Harness, error) {
+	tools := make([]Tool, 0, len(h.toolSpecs))
+	for _, spec := range h.toolSpecs {
+		tools = append(tools, h.tools[spec.Name])
+	}
+	cfg := config{
+		system: h.system, tools: tools, maxSteps: h.maxSteps,
+		toolTimeout: h.toolTimeout, approval: h.approval, hooks: h.hooks,
+		memory: h.memory, compactor: h.compactor, compactAfter: h.compactAfter,
+		observer: h.observer, agentName: h.agentName, provider: h.provider,
+		modelName: h.modelName, capture: h.capture,
+	}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	l := h.log
+	if cfg.logType != "" {
+		var err error
+		if l, err = log.New(cfg.logType); err != nil {
+			return nil, err
+		}
+	}
+	return build(h.model, cfg, l)
+}
+
+func build(model Model, cfg config, l log.Log) (*Harness, error) {
+	var err error
 	if cfg.err != nil {
 		l.Error("AGENT_NEW", cfg.err)
 		return nil, cfg.err

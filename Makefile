@@ -2,7 +2,7 @@ SHELL := /bin/bash
 
 .PHONY:
 
-DIR = log redis http convex mcp agent otel
+DIR = log redis http convex mcp agent otel schedule
 
 test-%:
 	$(MAKE) GOPATH=$${PWD} test -C $* SUB=${SUB}
