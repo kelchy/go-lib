@@ -59,7 +59,7 @@ func (p *Pipeline) Connect(ctx context.Context, cfg Config) (Session, error) {
 	spanCtx, endSpan := sessionSpan(ctx, cfg)
 	s := &pipelineSession{
 		pipeline: p, harness: harness, cfg: cfg,
-		events: make(chan Event, 64), endSpan: endSpan,
+		events: make(chan Event, 64), queue: make(chan turn, 64), endSpan: endSpan,
 	}
 	s.ctx, s.cancel = context.WithCancel(spanCtx)
 	go s.run()
@@ -67,11 +67,17 @@ func (p *Pipeline) Connect(ctx context.Context, cfg Config) (Session, error) {
 	return s, nil
 }
 
+type turn struct {
+	ctx  context.Context
+	text string
+}
+
 type pipelineSession struct {
 	pipeline *Pipeline
 	harness  *agent.Harness
 	cfg      Config
 	events   chan Event
+	queue    chan turn // FIFO: turns run in SendText order
 	endSpan  func(error)
 
 	ctx    context.Context
@@ -79,8 +85,6 @@ type pipelineSession struct {
 
 	mu     sync.Mutex
 	closed bool
-	turnMu sync.Mutex // serialises turns
-	turns  sync.WaitGroup
 }
 
 func (s *pipelineSession) Events() <-chan Event { return s.events }
@@ -100,12 +104,12 @@ func (s *pipelineSession) SendText(ctx context.Context, text string) error {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
-	s.turns.Add(1)
-	go func() {
-		defer s.turns.Done()
-		s.respond(ctx, text)
-	}()
-	return nil
+	select {
+	case s.queue <- turn{ctx: ctx, text: text}:
+		return nil
+	case <-s.ctx.Done():
+		return errors.New("text session closed")
+	}
 }
 
 func (s *pipelineSession) Close() error {
@@ -128,17 +132,21 @@ func (s *pipelineSession) emit(event Event) {
 }
 
 func (s *pipelineSession) run() {
-	<-s.ctx.Done()
-	s.turns.Wait()
-	s.endSpan(nil)
-	s.events <- Event{Type: EventClosed}
-	close(s.events)
+	for {
+		select {
+		case <-s.ctx.Done():
+			s.endSpan(nil)
+			s.events <- Event{Type: EventClosed}
+			close(s.events)
+			return
+		case t := <-s.queue:
+			s.respond(t.ctx, t.text)
+		}
+	}
 }
 
 // respond runs one harness turn and emits the reply.
 func (s *pipelineSession) respond(ctx context.Context, input string) {
-	s.turnMu.Lock()
-	defer s.turnMu.Unlock()
 	if s.cfg.CaptureContent {
 		_, span := s.cfg.observer().Start(ctx, "text_turn",
 			common.StringAttr("gen_ai.input.messages", truncate(input)))
