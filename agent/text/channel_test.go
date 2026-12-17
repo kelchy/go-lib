@@ -159,3 +159,34 @@ func TestRESTChannelOptionsAndErrors(t *testing.T) {
 		t.Fatalf("code %d", rec.Code)
 	}
 }
+
+func TestBridgeRESTReplyToSender(t *testing.T) {
+	posted := make(chan restOutbound, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body restOutbound
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		posted <- body
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	ch, err := NewRESTChannel(server.URL, "key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := session(t, fakeModel{})
+	defer func() { _ = s.Close() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Bridge(ctx, ch, s) }()
+	req := httptest.NewRequest(http.MethodPost, "/webhook",
+		strings.NewReader(`{"id":"1","from":"+200","text":"hello","metadata":{"line":"a"}}`))
+	ch.WebhookHandler().ServeHTTP(httptest.NewRecorder(), req)
+	gotBody := <-posted
+	cancel()
+	if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if gotBody.To != "+200" || gotBody.Text != "echo: hello" || gotBody.Metadata["line"] != "a" {
+		t.Fatalf("reply %+v", gotBody)
+	}
+}
