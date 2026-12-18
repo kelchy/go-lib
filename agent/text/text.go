@@ -14,6 +14,9 @@
 //	})
 //	err = text.Bridge(ctx, gatewayChannel, session)
 //
+// A gateway serving many senders on one channel uses Route
+// instead: one session per sender, connected on first message.
+//
 // Logging follows the other modules: uppercase AGENT_TEXT_* scopes
 // through github.com/kelchy/go-lib/log.
 package text
