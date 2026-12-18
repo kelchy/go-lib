@@ -1,0 +1,49 @@
+name: go-publish-mcp-client
+on:
+  pull_request:
+    # Run after a pull request targeting this module's release branch is closed.
+    branches:
+      - mcp/client/*
+    types:
+      - closed
+    paths:
+      - mcp/client/go.mod
+jobs:
+  go-publish:
+    name: go-publish-mcp-client
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v3
+      with:
+        fetch-depth: 2
+    - name: Get version
+      run: |
+        VERSION=$(sed -n '1s|^//v||p' mcp/client/go.mod)
+        if [ -z "$VERSION" ]; then
+          echo "Unable to read a version from mcp/client/go.mod. Expected its first line to be //v<version>."
+          exit 1
+        fi
+        echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+    - name: Set up Go
+      uses: actions/setup-go@v3
+      with:
+        go-version: '^1.26.0'
+        cache: true
+        cache-dependency-path: mcp/client/go.sum
+
+    - name: Test
+      run: make test-mcp SUB=client
+
+    - name: Create a GitHub release
+      uses: actions/create-release@v1
+      with:
+        tag_name: mcp/client/v${{ env.VERSION }}
+        release_name: Release mcp/client/v${{ env.VERSION }}
+        body: |
+          Release: mcp/client/v${{ env.VERSION }}
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
