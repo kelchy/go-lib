@@ -16,6 +16,7 @@ package otel
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/http"
@@ -68,6 +69,7 @@ var _ common.Observer = (*Client)(nil)
 type config struct {
 	serviceName    string
 	serviceVersion string
+	instanceID     string
 	headers        map[string]string
 	sampleRatio    float64
 	resourceAttrs  map[string]interface{}
@@ -103,6 +105,8 @@ func WithSampleRatio(ratio float64) Option {
 }
 
 // WithResourceAttributes adds resource attributes describing the service.
+// A "service.instance.id" entry overrides the default instance id (the
+// hostname, or a generated UUID when the hostname cannot be read).
 func WithResourceAttributes(attrs map[string]interface{}) Option {
 	return func(c *config) { c.resourceAttrs = attrs }
 }
@@ -208,6 +212,7 @@ func NewWithOptions(ctx context.Context, endpoint string, opts ...Option) (*Clie
 	if cfg.serviceName == "" {
 		cfg.serviceName = "unknown_service"
 	}
+	cfg.instanceID = resolveInstanceID(cfg.resourceAttrs)
 	key := cacheKey(endpoint, cfg)
 
 	clientsMu.Lock()
@@ -253,15 +258,7 @@ func build(ctx context.Context, endpoint string, cfg config, l log.Log, key stri
 		readers = append(readers, reader)
 		promHandler = handler
 	}
-	attrs := []attribute.KeyValue{semconv.ServiceName(cfg.serviceName)}
-	if cfg.serviceVersion != "" {
-		attrs = append(attrs, semconv.ServiceVersion(cfg.serviceVersion))
-	}
-	for _, attr := range sortedAttrs(cfg.resourceAttrs) {
-		if kv, ok := toKeyValue(attr); ok {
-			attrs = append(attrs, kv)
-		}
-	}
+	attrs := resourceAttributes(cfg)
 	res := resource.NewWithAttributes(semconv.SchemaURL, attrs...)
 	traceOpts := []sdktrace.TracerProviderOption{
 		sdktrace.WithResource(res),
@@ -297,6 +294,74 @@ func build(ctx context.Context, endpoint string, cfg config, l log.Log, key stri
 	}, nil
 }
 
+// Hostname and randomness sources, replaced in tests to exercise the
+// fallback path.
+var (
+	hostname   = os.Hostname
+	randomRead = rand.Read
+)
+
+// fallbackInstanceID is generated once per process, so repeated New
+// calls keep returning the same singleton even without a hostname.
+var fallbackInstanceID = sync.OnceValue(randomUUID)
+
+// resolveInstanceID picks the service.instance.id resource attribute:
+// a caller-supplied value wins, then OTEL_SERVICE_INSTANCE_ID, then a
+// service.instance.id entry in OTEL_RESOURCE_ATTRIBUTES, then the
+// hostname (the pod name on Kubernetes), then a generated UUID. Without
+// a per-instance id, replicas of a service export identical metric
+// series and backends merge them into one.
+func resolveInstanceID(resourceAttrs map[string]interface{}) string {
+	if v, ok := resourceAttrs[string(semconv.ServiceInstanceIDKey)]; ok {
+		if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+			return s
+		}
+	}
+	if s := strings.TrimSpace(os.Getenv("OTEL_SERVICE_INSTANCE_ID")); s != "" {
+		return s
+	}
+	for _, pair := range strings.Split(os.Getenv("OTEL_RESOURCE_ATTRIBUTES"), ",") {
+		k, v, ok := strings.Cut(strings.TrimSpace(pair), "=")
+		if ok && strings.TrimSpace(k) == string(semconv.ServiceInstanceIDKey) && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	if h, err := hostname(); err == nil && h != "" {
+		return h
+	}
+	return fallbackInstanceID()
+}
+
+// randomUUID returns a random RFC 4122 version 4 UUID. If the random
+// source fails the bytes stay zero apart from the version/variant bits,
+// so the result is still a non-empty, well-formed id.
+func randomUUID() string {
+	var b [16]byte
+	_, _ = randomRead(b[:])
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func resourceAttributes(cfg config) []attribute.KeyValue {
+	attrs := []attribute.KeyValue{semconv.ServiceName(cfg.serviceName)}
+	if cfg.serviceVersion != "" {
+		attrs = append(attrs, semconv.ServiceVersion(cfg.serviceVersion))
+	}
+	attrs = append(attrs, semconv.ServiceInstanceID(cfg.instanceID))
+	for _, attr := range sortedAttrs(cfg.resourceAttrs) {
+		if attr.Key == string(semconv.ServiceInstanceIDKey) {
+			// Already added above from the resolved value, so a
+			// caller override appears exactly once.
+			continue
+		}
+		if kv, ok := toKeyValue(attr); ok {
+			attrs = append(attrs, kv)
+		}
+	}
+	return attrs
+}
+
 func mergeHeaders(optionHeaders map[string]string) (map[string]string, error) {
 	headers := map[string]string{}
 	if raw := os.Getenv("OTEL_EXPORTER_OTLP_HEADERS"); raw != "" {
@@ -322,7 +387,7 @@ func mergeHeaders(optionHeaders map[string]string) (map[string]string, error) {
 
 func cacheKey(endpoint string, cfg config) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s|%s|%s|%g|%t|%t", endpoint, cfg.serviceName, cfg.serviceVersion, cfg.sampleRatio, cfg.global, cfg.prometheus)
+	fmt.Fprintf(&b, "%s|%s|%s|%s|%g|%t|%t", endpoint, cfg.serviceName, cfg.serviceVersion, cfg.instanceID, cfg.sampleRatio, cfg.global, cfg.prometheus)
 	for _, k := range sortedKeys(cfg.headers) {
 		fmt.Fprintf(&b, "|h:%s=%s", k, cfg.headers[k])
 	}
@@ -387,8 +452,49 @@ func (c *Client) Start(ctx context.Context, name string, attrs ...common.Attr) (
 	return ctx, &spanWrapper{span: span}
 }
 
-// Histogram records one value for a named histogram metric. ctx can be
-// nil.
+// Histogram buckets follow the OpenTelemetry semantic conventions for
+// the instruments go-lib packages record: durations are in seconds, so
+// the SDK's millisecond-scale default buckets would put nearly every
+// value in the first bucket and make percentiles meaningless.
+var (
+	// http.server.request.duration / http.client.request.duration and
+	// any other *.duration histogram.
+	durationBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10}
+	// gen_ai.client.operation.duration extends further, as model calls
+	// routinely take tens of seconds.
+	genAIDurationBuckets = []float64{0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56, 5.12, 10.24, 20.48, 40.96, 81.92}
+	// gen_ai.client.token.usage.
+	tokenBuckets = []float64{1, 4, 16, 64, 256, 1024, 4096, 16384, 65536, 262144, 1048576, 4194304, 16777216, 67108864}
+)
+
+// histogramOptions picks unit and buckets by instrument name. Unknown
+// names keep the SDK defaults.
+func histogramOptions(name string) []metric.Float64HistogramOption {
+	switch {
+	case name == "gen_ai.client.token.usage":
+		return []metric.Float64HistogramOption{
+			metric.WithUnit("{token}"),
+			metric.WithExplicitBucketBoundaries(tokenBuckets...),
+		}
+	case name == "gen_ai.client.operation.duration":
+		return []metric.Float64HistogramOption{
+			metric.WithUnit("s"),
+			metric.WithExplicitBucketBoundaries(genAIDurationBuckets...),
+		}
+	case strings.HasSuffix(name, ".duration"):
+		return []metric.Float64HistogramOption{
+			metric.WithUnit("s"),
+			metric.WithExplicitBucketBoundaries(durationBuckets...),
+		}
+	default:
+		return nil
+	}
+}
+
+// Histogram records one value for a named histogram metric. Duration
+// histograms (*.duration) get unit "s" and second-scale buckets, and
+// gen_ai.client.token.usage gets unit "{token}" and token buckets, per
+// the OpenTelemetry semantic conventions. ctx can be nil.
 func (c *Client) Histogram(ctx context.Context, name string, value float64, attrs ...common.Attr) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -396,7 +502,7 @@ func (c *Client) Histogram(ctx context.Context, name string, value float64, attr
 	c.mu.Lock()
 	instrument, ok := c.histograms[name]
 	if !ok {
-		created, err := c.meter.Float64Histogram(name)
+		created, err := c.meter.Float64Histogram(name, histogramOptions(name)...)
 		if err != nil {
 			c.mu.Unlock()
 			c.log.Error("OTEL_HISTOGRAM", err)

@@ -71,7 +71,7 @@ func (chanManager *ChannelManager) startNotifyCancelOrClosed() {
 			chanManager.logger.Error("ERR_RMQ-CHAN-MANAGER_START-NOTIFY-CANCEL-OR-CLOSED", fmt.Errorf("attempting to reconnect to amqp server after close with error: %v", err))
 			chanManager.reconnectLoop()
 			chanManager.logger.Out("OK_RMQ-CHAN-MANAGER_START-NOTIFY-CANCEL-OR-CLOSED", "successfully reconnected to amqp server after close")
-			chanManager.dispatcher.Dispatch(err)
+			_ = chanManager.dispatcher.Dispatch(err)
 		}
 		if err == nil {
 			chanManager.logger.Out("OK_RMQ-CHAN-MANAGER_START-NOTIFY-CANCEL-OR-CLOSED", "amqp channel closed gracefully")
@@ -80,7 +80,7 @@ func (chanManager *ChannelManager) startNotifyCancelOrClosed() {
 		chanManager.logger.Error("ERR_RMQ-CHAN-MANAGER_START-NOTIFY-CANCEL-OR-CLOSED", fmt.Errorf("attempting to reconnect to amqp server after cancel with error: %v", err))
 		chanManager.reconnectLoop()
 		chanManager.logger.Out("OK_RMQ-CHAN-MANAGER_START-NOTIFY-CANCEL-OR-CLOSED", "successfully reconnected to amqp server after cancel")
-		chanManager.dispatcher.Dispatch(errors.New(err))
+		_ = chanManager.dispatcher.Dispatch(errors.New(err))
 	}
 }
 

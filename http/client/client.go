@@ -59,8 +59,7 @@ func NewHTTP2() (Client, error) {
 			// Note, we ignore the passed tls.Config
 			DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
 				// h2c
-				var d net.Dialer
-				return d.DialContext(ctx, network, addr)
+				return (&net.Dialer{}).DialContext(ctx, network, addr)
 			},
 		},
 	}
@@ -126,10 +125,10 @@ func (c Client) req(ctx context.Context, method string, url string, data []byte,
 	}
 
 	started := time.Now()
-	ctx, span := c.startSpan(ctx, strings.ToUpper(method), url)
+	ctx, span, serverAttrs := c.startSpan(ctx, strings.ToUpper(method), url)
 	status := 0
 	var reqErr error
-	defer func() { c.finishSpan(ctx, span, strings.ToUpper(method), status, started, reqErr) }()
+	defer func() { c.finishSpan(ctx, span, strings.ToUpper(method), status, started, reqErr, serverAttrs) }()
 
 	var res Res
 	res.log = c.log

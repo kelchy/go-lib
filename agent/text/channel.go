@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/kelchy/go-lib/common"
 )
 
 // stdinChannel adapts a reader/writer pair (stdin/stdout) to Channel.
@@ -85,6 +87,7 @@ type restChannel struct {
 	authHdr  string
 	to       string
 	client   *http.Client
+	observer common.Observer
 	inbox    chan Message
 }
 
@@ -174,7 +177,11 @@ func (c *restChannel) ReadMessage(ctx context.Context) (Message, error) {
 
 // WriteMessage POSTs one outbound message to the gateway. The
 // recipient comes from Metadata["to"], else Metadata["sender"]
-// (reply), else the WithRecipient default.
+// (reply), else the WithRecipient default. With WithObserver the
+// send is observed (client span, duration histogram, trace context
+// injected); ctx parents the span, so Bridge passing the turn's
+// session context joins the send to the turn's trace. ctx can be
+// nil.
 func (c *restChannel) WriteMessage(ctx context.Context, msg Message) error {
 	to := msg.Metadata["to"]
 	if to == "" {
@@ -184,8 +191,15 @@ func (c *restChannel) WriteMessage(ctx context.Context, msg Message) error {
 		to = c.to
 	}
 	body, _ := json.Marshal(restOutbound{To: to, Text: msg.Text, Metadata: msg.Metadata}) // strings only, cannot fail
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+c.sendPath, bytes.NewReader(body))
+	target := c.baseURL + c.sendPath
+	started := time.Now()
+	ctx, span := c.startSpan(ctx, target)
+	status := 0
+	var reqErr error
+	defer func() { c.finishSpan(ctx, span, status, started, reqErr) }()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
+		reqErr = err
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -196,11 +210,14 @@ func (c *restChannel) WriteMessage(ctx context.Context, msg Message) error {
 		}
 		req.Header.Set(c.authHdr, value)
 	}
+	c.inject(ctx, req.Header)
 	resp, err := c.client.Do(req)
 	if err != nil {
+		reqErr = err
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	status = resp.StatusCode
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("text gateway send: %s: %s", resp.Status, strings.TrimSpace(string(snippet)))
