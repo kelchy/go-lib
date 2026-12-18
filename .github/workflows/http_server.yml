@@ -13,6 +13,8 @@ jobs:
     name: go-publish-http-server
     if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
     - name: Checkout repository
@@ -38,11 +40,7 @@ jobs:
       run: make test-http SUB=server
 
     - name: Create a GitHub release
-      uses: actions/create-release@v1
-      with:
-        tag_name: http/server/v${{ env.VERSION }}
-        release_name: Release http/server/v${{ env.VERSION }}
-        body: |
-          Release: http/server/v${{ env.VERSION }}
+      run: |
+        gh release create "http/server/v${VERSION}" --title "Release http/server/v${VERSION}" --notes "Release: http/server/v${VERSION}"
       env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

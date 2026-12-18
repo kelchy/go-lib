@@ -13,6 +13,8 @@ jobs:
     name: go-publish-mongo
     if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
     - name: Checkout repository
@@ -38,11 +40,7 @@ jobs:
       run: make test-mongo
 
     - name: Create a GitHub release
-      uses: actions/create-release@v1
-      with:
-        tag_name: mongo/v${{ env.VERSION }}
-        release_name: Release mongo/v${{ env.VERSION }}
-        body: |
-          Release: mongo/v${{ env.VERSION }}
+      run: |
+        gh release create "mongo/v${VERSION}" --title "Release mongo/v${VERSION}" --notes "Release: mongo/v${VERSION}"
       env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

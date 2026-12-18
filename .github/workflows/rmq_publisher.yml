@@ -13,6 +13,8 @@ jobs:
     name: go-publish-rmq-publisher
     if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
     - name: Checkout repository
@@ -38,11 +40,7 @@ jobs:
       run: make test-rmq SUB=publisher
 
     - name: Create a GitHub release
-      uses: actions/create-release@v1
-      with:
-        tag_name: rmq/publisher/v${{ env.VERSION }}
-        release_name: Release rmq/publisher/v${{ env.VERSION }}
-        body: |
-          Release: rmq/publisher/v${{ env.VERSION }}
+      run: |
+        gh release create "rmq/publisher/v${VERSION}" --title "Release rmq/publisher/v${VERSION}" --notes "Release: rmq/publisher/v${VERSION}"
       env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

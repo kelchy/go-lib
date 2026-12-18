@@ -13,6 +13,8 @@ jobs:
     name: go-publish-common
     if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
     - name: Checkout repository
@@ -36,11 +38,7 @@ jobs:
       run: make test-common
 
     - name: Create a GitHub release
-      uses: actions/create-release@v1
-      with:
-        tag_name: common/v${{ env.VERSION }}
-        release_name: Release common/v${{ env.VERSION }}
-        body: |
-          Release: common/v${{ env.VERSION }}
+      run: |
+        gh release create "common/v${VERSION}" --title "Release common/v${VERSION}" --notes "Release: common/v${VERSION}"
       env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
