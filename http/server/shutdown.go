@@ -55,7 +55,10 @@ func (rtr Router) RunContext(ctx context.Context, proto string, hostport string)
 		e = rtr.serve(ctx, &http.Server{Addr: hostport, Handler: rtr.Engine}, nil)
 	case "h2c":
 		// h2c denotes http/2 in cleartext, useful in cases where API GW strips encryption
-		e = rtr.serve(ctx, &http.Server{Addr: hostport, Handler: h2cHandler(rtr.Engine)}, nil)
+		protocols := &http.Protocols{}
+		protocols.SetHTTP1(true)
+		protocols.SetUnencryptedHTTP2(true)
+		e = rtr.serve(ctx, &http.Server{Addr: hostport, Handler: rtr.Engine, Protocols: protocols}, nil)
 	default:
 		e = errors.New("unknown proto")
 	}
