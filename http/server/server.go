@@ -8,8 +8,6 @@ import (
 	"github.com/go-chi/cors"
 	"github.com/kelchy/go-lib/common"
 	"github.com/kelchy/go-lib/log"
-	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
 )
 
 // ChiRouter - interface for chi router
@@ -116,11 +114,6 @@ func (rtr Router) RunS(proto string, hostport string, crt string, key string) er
 	ctx, stop := signalContext()
 	defer stop()
 	return rtr.RunSContext(ctx, proto, hostport, crt, key)
-}
-
-// h2cHandler - serves http/2 in cleartext as well as http/1
-func h2cHandler(h http.Handler) http.Handler {
-	return h2c.NewHandler(h, &http2.Server{})
 }
 
 // Static - function to handle and serve static files within a directory on live system
