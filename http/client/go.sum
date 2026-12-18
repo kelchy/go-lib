@@ -1,3 +1,5 @@
+github.com/kelchy/go-lib/common v0.0.5 h1:xnadTraeCcafaFSFMmAvVw5pfHH/2k4ZP66fE6RagpU=
+github.com/kelchy/go-lib/common v0.0.5/go.mod h1:+IpkhGpiuZUb5YCeahesiG/o1O5DaBqCiAHdg0Xgg0M=
 github.com/kelchy/go-lib/log v0.0.10 h1:K2ilS1c3pHwzXuQhKbTYagiNPYJYaGJq6BHr8TjPM2g=
 github.com/kelchy/go-lib/log v0.0.10/go.mod h1:08sbkvkTs1hFLUcHsOqCUXJBAF1VUrllqKkB3lmDEFM=
 golang.org/x/net v0.0.0-20220826154423-83b083e8dc8b h1:ZmngSVLe/wycRns9MKikG9OWIEjGcGAkacif7oYQaUY=

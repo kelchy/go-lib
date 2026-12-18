@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 
+	"github.com/kelchy/go-lib/common"
 	"golang.org/x/time/rate"
 )
 
@@ -107,4 +108,9 @@ func (c *RateLimitedClient) SetLogger(logtype string) {
 // SetJSON - changes the default JSON true to false - HTML content
 func (c *RateLimitedClient) SetJSON(enabled bool) {
 	c.Client.SetJSON(enabled)
+}
+
+// SetObserver plugs in observability; see Client.SetObserver.
+func (c *RateLimitedClient) SetObserver(observer common.Observer) {
+	c.Client.SetObserver(observer)
 }

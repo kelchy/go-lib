@@ -521,3 +521,16 @@ func (c *Client) Extract(ctx context.Context, header http.Header) context.Contex
 		propagation.TraceContext{}, propagation.Baggage{},
 	).Extract(ctx, propagation.HeaderCarrier(header))
 }
+
+// Inject propagates the trace in ctx into outgoing HTTP headers (W3C
+// trace context and baggage), so downstream server spans parent to the
+// caller's span. Core packages match it structurally; they do not
+// import this module. ctx can be nil and header must be non-nil.
+func (c *Client) Inject(ctx context.Context, header http.Header) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	propagation.NewCompositeTextMapPropagator(
+		propagation.TraceContext{}, propagation.Baggage{},
+	).Inject(ctx, propagation.HeaderCarrier(header))
+}
