@@ -59,8 +59,7 @@ func NewHTTP2() (Client, error) {
 			// Note, we ignore the passed tls.Config
 			DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
 				// h2c
-				var d net.Dialer
-				return d.DialContext(ctx, network, addr)
+				return (&net.Dialer{}).DialContext(ctx, network, addr)
 			},
 		},
 	}

@@ -1,7 +1,7 @@
-//v0.1.7
+//v0.2.0
 module github.com/kelchy/go-lib/auth
 
-go 1.26
+go 1.27.0
 
 require (
 	github.com/golang-jwt/jwt/v5 v5.2.2
