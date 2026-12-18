@@ -387,8 +387,49 @@ func (c *Client) Start(ctx context.Context, name string, attrs ...common.Attr) (
 	return ctx, &spanWrapper{span: span}
 }
 
-// Histogram records one value for a named histogram metric. ctx can be
-// nil.
+// Histogram buckets follow the OpenTelemetry semantic conventions for
+// the instruments go-lib packages record: durations are in seconds, so
+// the SDK's millisecond-scale default buckets would put nearly every
+// value in the first bucket and make percentiles meaningless.
+var (
+	// http.server.request.duration / http.client.request.duration and
+	// any other *.duration histogram.
+	durationBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10}
+	// gen_ai.client.operation.duration extends further, as model calls
+	// routinely take tens of seconds.
+	genAIDurationBuckets = []float64{0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56, 5.12, 10.24, 20.48, 40.96, 81.92}
+	// gen_ai.client.token.usage.
+	tokenBuckets = []float64{1, 4, 16, 64, 256, 1024, 4096, 16384, 65536, 262144, 1048576, 4194304, 16777216, 67108864}
+)
+
+// histogramOptions picks unit and buckets by instrument name. Unknown
+// names keep the SDK defaults.
+func histogramOptions(name string) []metric.Float64HistogramOption {
+	switch {
+	case name == "gen_ai.client.token.usage":
+		return []metric.Float64HistogramOption{
+			metric.WithUnit("{token}"),
+			metric.WithExplicitBucketBoundaries(tokenBuckets...),
+		}
+	case name == "gen_ai.client.operation.duration":
+		return []metric.Float64HistogramOption{
+			metric.WithUnit("s"),
+			metric.WithExplicitBucketBoundaries(genAIDurationBuckets...),
+		}
+	case strings.HasSuffix(name, ".duration"):
+		return []metric.Float64HistogramOption{
+			metric.WithUnit("s"),
+			metric.WithExplicitBucketBoundaries(durationBuckets...),
+		}
+	default:
+		return nil
+	}
+}
+
+// Histogram records one value for a named histogram metric. Duration
+// histograms (*.duration) get unit "s" and second-scale buckets, and
+// gen_ai.client.token.usage gets unit "{token}" and token buckets, per
+// the OpenTelemetry semantic conventions. ctx can be nil.
 func (c *Client) Histogram(ctx context.Context, name string, value float64, attrs ...common.Attr) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -396,7 +437,7 @@ func (c *Client) Histogram(ctx context.Context, name string, value float64, attr
 	c.mu.Lock()
 	instrument, ok := c.histograms[name]
 	if !ok {
-		created, err := c.meter.Float64Histogram(name)
+		created, err := c.meter.Float64Histogram(name, histogramOptions(name)...)
 		if err != nil {
 			c.mu.Unlock()
 			c.log.Error("OTEL_HISTOGRAM", err)

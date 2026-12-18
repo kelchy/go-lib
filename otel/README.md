@@ -44,6 +44,11 @@ defer span.End()
 obs.Histogram(ctx, "gen_ai.client.token.usage", 128,
         common.StringAttr("gen_ai.token.type", "input"))
 ```
+- `Histogram` picks unit and buckets by name, per the OpenTelemetry
+  semantic conventions: `*.duration` histograms get unit `s` and
+  second-scale buckets (`gen_ai.client.operation.duration` extends to
+  81.92s), and `gen_ai.client.token.usage` gets unit `{token}` and
+  token buckets. Other names keep the SDK defaults.
 - `Tracer(name)` / `Meter(name)` expose the providers for code that wants
   the OpenTelemetry API directly. `WithGlobal()` also installs them as the
   OpenTelemetry globals for third-party instrumentation.

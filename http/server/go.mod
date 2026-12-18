@@ -1,4 +1,4 @@
-//v0.2.3
+//v0.3.0
 module github.com/kelchy/go-lib/http/server
 
 require (
@@ -16,4 +16,4 @@ require (
 	golang.org/x/text v0.3.7 // indirect
 )
 
-go 1.18
+go 1.27.0

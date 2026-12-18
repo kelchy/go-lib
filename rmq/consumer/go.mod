@@ -1,7 +1,7 @@
-//v0.1.2
+//v0.2.0
 module github.com/kelchy/go-lib/rmq/consumer
 
-go 1.19
+go 1.27.0
 
 require (
 	github.com/google/uuid v1.3.0

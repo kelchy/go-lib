@@ -23,7 +23,7 @@ func (r *Res) HTMLparse() {
 	if r.Error != nil {
 		return
 	}
-	defer r.Response.Body.Close()
+	defer func() { _ = r.Response.Body.Close() }()
 	_, e := io.Copy(&data, r.Response.Body)
 	if e != nil {
 		r.Error = e
@@ -38,7 +38,7 @@ func (r *Res) JSONparse() {
 	if r.Error != nil {
 		return
 	}
-	defer r.Response.Body.Close()
+	defer func() { _ = r.Response.Body.Close() }()
 	e := json.NewDecoder(r.Response.Body).Decode(&data)
 	if e != nil {
 		r.Error = e

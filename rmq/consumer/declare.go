@@ -103,7 +103,7 @@ func DeclareExchange(
 		return err
 	}
 	// Close the channel manager when done
-	defer chanManager.Close()
+	defer func() { _ = chanManager.Close() }()
 	return declareExchange(chanManager, options)
 }
 
@@ -119,7 +119,7 @@ func DeclareQueue(
 		return err
 	}
 	// Close the channel manager when done
-	defer chanManager.Close()
+	defer func() { _ = chanManager.Close() }()
 	return declareQueue(chanManager, options)
 }
 
@@ -134,7 +134,7 @@ func DeclareBinding(
 		return err
 	}
 	// Close the channel manager when done
-	defer chanManager.Close()
+	defer func() { _ = chanManager.Close() }()
 	if err := chanManager.QueueBindSafe(
 		options.QueueName,
 		options.RoutingKey,
