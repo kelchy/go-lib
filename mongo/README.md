@@ -26,6 +26,28 @@ Mongo, e := mongo.New(uri)
                 router.JSON(w, r, res)
         }
 ```
+- Sort on several keys (ties broken in order), with "sorts" instead of "sort"/"order"
+```
+        docs, e := Mongo.Find(ctx, "lines", bson.M{"tenant_id": t}, map[string]interface{}{
+                "sorts": bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}, "limit": int64(100)})
+```
+- Ensure an index (named, unique, partial, compound or TTL) without importing the driver
+```
+        _, e := Mongo.EnsureIndex(ctx, "deliveries", mongo.Index{
+                Name:    "claim_due",
+                Keys:    []mongo.Key{{Field: "state", Order: 1}, {Field: "due", Order: 1}},
+                Partial: map[string]any{"state": "queued"},
+        })
+```
+- Claim a doc atomically: update the first match and get it back (ErrNoDocuments when none match, not logged)
+```
+        res, e := Mongo.ClaimOne(ctx, "deliveries", map[string]any{"state": "queued"},
+                map[string]any{"$set": map[string]any{"state": "sending"}},
+                mongo.ClaimOptions{Sort: []mongo.Key{{Field: "due", Order: 1}}, ReturnAfter: true})
+        if errors.Is(e, mongo.ErrNoDocuments) {
+                // nothing to claim
+        }
+```
 - Insert file in gridFS
 ```
         filesize, e := Mongo.FSset("/tmp/cdr.csv")
