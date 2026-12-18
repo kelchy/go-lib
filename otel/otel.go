@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"sort"
@@ -425,6 +426,17 @@ func (s *spanWrapper) RecordError(err error) {
 	s.span.SetStatus(codes.Error, err.Error())
 }
 
+// SetStatus marks the span outcome without recording an exception.
+// Unset and unknown values leave the status alone.
+func (s *spanWrapper) SetStatus(status common.SpanStatus) {
+	switch status {
+	case common.SpanStatusSuccess:
+		s.span.SetStatus(codes.Ok, "")
+	case common.SpanStatusFailure:
+		s.span.SetStatus(codes.Error, "")
+	}
+}
+
 func (s *spanWrapper) End() {
 	s.once.Do(func() { s.span.End() })
 }
@@ -496,4 +508,16 @@ func toKeyValue(attr common.Attr) (attribute.KeyValue, bool) {
 	default:
 		return attribute.String(attr.Key, fmt.Sprintf("%v", v)), true
 	}
+}
+
+// Extract continues an incoming trace from HTTP headers (W3C trace
+// context and baggage), so server spans parent to the caller's span.
+// Core packages match it structurally; they do not import this module.
+func (c *Client) Extract(ctx context.Context, header http.Header) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return propagation.NewCompositeTextMapPropagator(
+		propagation.TraceContext{}, propagation.Baggage{},
+	).Extract(ctx, propagation.HeaderCarrier(header))
 }
