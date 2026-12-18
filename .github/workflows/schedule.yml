@@ -1,0 +1,49 @@
+name: go-publish-schedule
+on:
+  pull_request:
+    # Triggers the workflow only when code is MERGED to the schedule/* branch
+    branches:
+      - schedule/*     # Target branch of the PR
+    types:
+      - closed   # Triggers when PR is closed (merged or abandoned) "if" below handles cases on "abandoned"
+    paths:
+      - schedule/go.mod
+jobs:
+  go-publish:
+    name: go-publish-schedule
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v3
+      with:
+        fetch-depth: 2
+    - name: Get version
+      run: |
+        VERSION=$(sed -n '1s|^//v||p' schedule/go.mod)
+        if [ -z "$VERSION" ]; then
+          echo "Unable to read a version from schedule/go.mod. Expected its first line to be //v<version>."
+          exit 1
+        fi
+        # Save it to the environment file
+        echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+    - name: Version update or file change detected
+      uses: actions/setup-go@v3
+      with:
+        go-version: '^1.26.0'
+        cache: true
+        cache-dependency-path: schedule/go.mod
+
+    - name: Test
+      run: make test-schedule
+
+    - name: Create a GitHub release
+      uses: actions/create-release@v1
+      with:
+        tag_name: schedule/v${{ env.VERSION }}
+        release_name: Release schedule/v${{ env.VERSION }}
+        body: |
+          Release: schedule/v${{ env.VERSION }}
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

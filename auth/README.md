@@ -25,3 +25,7 @@ not-before, and expiry claims, plus a space-separated `scope` claim. `Validate`
 checks signature, key ID, issuer, expiration, and issued-at. `JWKS` returns the
 public key document for the configured signer. The default token lifetime is
 24 hours and can be shortened through `ALBConfig.TTL`.
+`GenerateWithKeyID` also emits a `key_id` claim for the API key behind the token, and `Generate` omits it.
+`NewALBVerifier` creates a verifier from an issuer and public JWKS bytes, and its `Validate` method verifies tokens without a private key.
+
+Use `NewBearerTokenCache` to create a cache per identity and scope, `Token` to reuse or refresh a bearer token, and `Invalidate` to clear the cached token only if it matches the rejected credential.
