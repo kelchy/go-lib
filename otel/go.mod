@@ -1,7 +1,7 @@
-//v0.1.6
+//v0.2.0
 module github.com/kelchy/go-lib/otel
 
-go 1.26.0
+go 1.27.0
 
 require (
 	github.com/kelchy/go-lib/common v0.0.5

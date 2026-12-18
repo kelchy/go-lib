@@ -1,4 +1,4 @@
-//v0.1.16
+//v0.2.0
 module github.com/kelchy/go-lib/agent
 
 require (
@@ -56,4 +56,4 @@ require (
 	google.golang.org/protobuf v1.36.11 // indirect
 )
 
-go 1.26.0
+go 1.27.0

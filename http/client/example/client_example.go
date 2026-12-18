@@ -11,13 +11,13 @@ import (
 func main() {
 	c, _ := client.New()
 	c.SetJSON(false)
-	r := c.Get(context.TODO(), "https://www.google.com", nil, nil)
+	r := c.Get(context.Background(), "https://www.google.com", nil, nil)
 	fmt.Println("SAMPLE HTML HEADER", r.Response)
 	fmt.Println("SAMPLE HTML FIRST 64 CHARS", r.HTML[:64])
 
 	// get json payload
 	c.SetJSON(true)
-	j := c.Get(context.TODO(), "https://jsonplaceholder.typicode.com/todos/1", nil, nil)
+	j := c.Get(context.Background(), "https://jsonplaceholder.typicode.com/todos/1", nil, nil)
 	fmt.Println("SAMPLE JSON HEADER", j.Response)
 	jsons, _ := json.Marshal(j.JSON)
 	fmt.Println("SAMPLE JSON PAYLOAD", string(jsons))

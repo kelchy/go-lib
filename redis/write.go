@@ -1,10 +1,10 @@
 package redis
 
 import (
-	"time"
-	"errors"
 	"context"
+	"errors"
 	redis "github.com/go-redis/redis/v8"
+	"time"
 )
 
 var lockPrefix = "lock_"
@@ -13,8 +13,8 @@ var lockPrefix = "lock_"
 func (r Client) Lock(ctx context.Context, key string, ttl time.Duration) (bool, error) {
 	tmpkey := lockPrefix + key
 	args := redis.SetArgs{
-		TTL:	ttl,
-		Mode:	"NX",
+		TTL:  ttl,
+		Mode: "NX",
 	}
 	s := r.Client.SetArgs(ctx, tmpkey, "", args)
 	res, err := s.Result()
@@ -44,10 +44,7 @@ func (r Client) Unlock(ctx context.Context, key string) (bool, error) {
 		r.log.Error("REDIS_UNLOCK", err)
 		return false, err
 	}
-	resbool := false
-	if res > 0 {
-		resbool = true
-	}
+	resbool := res > 0
 	return resbool, err
 }
 
