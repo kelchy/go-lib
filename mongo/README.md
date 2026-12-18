@@ -31,11 +31,19 @@ Mongo, e := mongo.New(uri)
         docs, e := Mongo.Find(ctx, "lines", bson.M{"tenant_id": t}, map[string]interface{}{
                 "sorts": bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}, "limit": int64(100)})
 ```
+- Ensure an index (named, unique, partial, compound or TTL) without importing the driver
+```
+        _, e := Mongo.EnsureIndex(ctx, "deliveries", mongo.Index{
+                Name:    "claim_due",
+                Keys:    []mongo.Key{{Field: "state", Order: 1}, {Field: "due", Order: 1}},
+                Partial: map[string]any{"state": "queued"},
+        })
+```
 - Claim a doc atomically: update the first match and get it back (ErrNoDocuments when none match, not logged)
 ```
-        res, e := Mongo.FindOneAndUpdate(ctx, "deliveries", bson.M{"state": "queued"},
-                bson.M{"$set": bson.M{"state": "sending"}},
-                options.FindOneAndUpdate().SetSort(bson.D{{Key: "due", Value: 1}}).SetReturnDocument(options.After))
+        res, e := Mongo.ClaimOne(ctx, "deliveries", map[string]any{"state": "queued"},
+                map[string]any{"$set": map[string]any{"state": "sending"}},
+                mongo.ClaimOptions{Sort: []mongo.Key{{Field: "due", Order: 1}}, ReturnAfter: true})
         if errors.Is(e, mongo.ErrNoDocuments) {
                 // nothing to claim
         }
