@@ -30,6 +30,13 @@ defer obs.Shutdown(ctx)
   `OTEL_SERVICE_NAME` and `OTEL_EXPORTER_OTLP_HEADERS` fallbacks also
   work, and `WithHeaders` merges over both. Traces go to
   `<endpoint>/v1/traces`, metrics to `<endpoint>/v1/metrics`.
+- The resource carries `service.instance.id` defaulting to the
+  hostname (the pod name on Kubernetes), or a generated UUID when the
+  hostname cannot be read, so replicas export separate metric series
+  instead of merging into one. Override it with
+  `WithResourceAttributes(map[string]interface{}{"service.instance.id": "..."})`,
+  `OTEL_SERVICE_INSTANCE_ID`, or a `service.instance.id` entry in
+  `OTEL_RESOURCE_ATTRIBUTES`, in that order.
 - Plug it into packages that accept an observer
 ```
 harness, e := agent.New(model, agent.WithObserver(obs), ...)

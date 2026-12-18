@@ -16,6 +16,7 @@ package otel
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/http"
@@ -68,6 +69,7 @@ var _ common.Observer = (*Client)(nil)
 type config struct {
 	serviceName    string
 	serviceVersion string
+	instanceID     string
 	headers        map[string]string
 	sampleRatio    float64
 	resourceAttrs  map[string]interface{}
@@ -103,6 +105,8 @@ func WithSampleRatio(ratio float64) Option {
 }
 
 // WithResourceAttributes adds resource attributes describing the service.
+// A "service.instance.id" entry overrides the default instance id (the
+// hostname, or a generated UUID when the hostname cannot be read).
 func WithResourceAttributes(attrs map[string]interface{}) Option {
 	return func(c *config) { c.resourceAttrs = attrs }
 }
@@ -208,6 +212,7 @@ func NewWithOptions(ctx context.Context, endpoint string, opts ...Option) (*Clie
 	if cfg.serviceName == "" {
 		cfg.serviceName = "unknown_service"
 	}
+	cfg.instanceID = resolveInstanceID(cfg.resourceAttrs)
 	key := cacheKey(endpoint, cfg)
 
 	clientsMu.Lock()
@@ -253,15 +258,7 @@ func build(ctx context.Context, endpoint string, cfg config, l log.Log, key stri
 		readers = append(readers, reader)
 		promHandler = handler
 	}
-	attrs := []attribute.KeyValue{semconv.ServiceName(cfg.serviceName)}
-	if cfg.serviceVersion != "" {
-		attrs = append(attrs, semconv.ServiceVersion(cfg.serviceVersion))
-	}
-	for _, attr := range sortedAttrs(cfg.resourceAttrs) {
-		if kv, ok := toKeyValue(attr); ok {
-			attrs = append(attrs, kv)
-		}
-	}
+	attrs := resourceAttributes(cfg)
 	res := resource.NewWithAttributes(semconv.SchemaURL, attrs...)
 	traceOpts := []sdktrace.TracerProviderOption{
 		sdktrace.WithResource(res),
@@ -297,6 +294,74 @@ func build(ctx context.Context, endpoint string, cfg config, l log.Log, key stri
 	}, nil
 }
 
+// Hostname and randomness sources, replaced in tests to exercise the
+// fallback path.
+var (
+	hostname   = os.Hostname
+	randomRead = rand.Read
+)
+
+// fallbackInstanceID is generated once per process, so repeated New
+// calls keep returning the same singleton even without a hostname.
+var fallbackInstanceID = sync.OnceValue(randomUUID)
+
+// resolveInstanceID picks the service.instance.id resource attribute:
+// a caller-supplied value wins, then OTEL_SERVICE_INSTANCE_ID, then a
+// service.instance.id entry in OTEL_RESOURCE_ATTRIBUTES, then the
+// hostname (the pod name on Kubernetes), then a generated UUID. Without
+// a per-instance id, replicas of a service export identical metric
+// series and backends merge them into one.
+func resolveInstanceID(resourceAttrs map[string]interface{}) string {
+	if v, ok := resourceAttrs[string(semconv.ServiceInstanceIDKey)]; ok {
+		if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+			return s
+		}
+	}
+	if s := strings.TrimSpace(os.Getenv("OTEL_SERVICE_INSTANCE_ID")); s != "" {
+		return s
+	}
+	for _, pair := range strings.Split(os.Getenv("OTEL_RESOURCE_ATTRIBUTES"), ",") {
+		k, v, ok := strings.Cut(strings.TrimSpace(pair), "=")
+		if ok && strings.TrimSpace(k) == string(semconv.ServiceInstanceIDKey) && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	if h, err := hostname(); err == nil && h != "" {
+		return h
+	}
+	return fallbackInstanceID()
+}
+
+// randomUUID returns a random RFC 4122 version 4 UUID. If the random
+// source fails the bytes stay zero apart from the version/variant bits,
+// so the result is still a non-empty, well-formed id.
+func randomUUID() string {
+	var b [16]byte
+	_, _ = randomRead(b[:])
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func resourceAttributes(cfg config) []attribute.KeyValue {
+	attrs := []attribute.KeyValue{semconv.ServiceName(cfg.serviceName)}
+	if cfg.serviceVersion != "" {
+		attrs = append(attrs, semconv.ServiceVersion(cfg.serviceVersion))
+	}
+	attrs = append(attrs, semconv.ServiceInstanceID(cfg.instanceID))
+	for _, attr := range sortedAttrs(cfg.resourceAttrs) {
+		if attr.Key == string(semconv.ServiceInstanceIDKey) {
+			// Already added above from the resolved value, so a
+			// caller override appears exactly once.
+			continue
+		}
+		if kv, ok := toKeyValue(attr); ok {
+			attrs = append(attrs, kv)
+		}
+	}
+	return attrs
+}
+
 func mergeHeaders(optionHeaders map[string]string) (map[string]string, error) {
 	headers := map[string]string{}
 	if raw := os.Getenv("OTEL_EXPORTER_OTLP_HEADERS"); raw != "" {
@@ -322,7 +387,7 @@ func mergeHeaders(optionHeaders map[string]string) (map[string]string, error) {
 
 func cacheKey(endpoint string, cfg config) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s|%s|%s|%g|%t|%t", endpoint, cfg.serviceName, cfg.serviceVersion, cfg.sampleRatio, cfg.global, cfg.prometheus)
+	fmt.Fprintf(&b, "%s|%s|%s|%s|%g|%t|%t", endpoint, cfg.serviceName, cfg.serviceVersion, cfg.instanceID, cfg.sampleRatio, cfg.global, cfg.prometheus)
 	for _, k := range sortedKeys(cfg.headers) {
 		fmt.Fprintf(&b, "|h:%s=%s", k, cfg.headers[k])
 	}
