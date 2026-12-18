@@ -182,7 +182,12 @@ e = voice.Bridge(ctx, media, session, voice.MuLawFormat())
   voice. The library owns no transport or provider connector: a
   project implements `text.Channel` over its own transport (for
   example a REST client to a messaging gateway) and `text.Bridge`
-  pumps messages between channel and session. Pipeline mode
+  pumps messages between channel and session. For a gateway
+  serving many senders on one channel, `text.Route` keeps one
+  session per sender (keyed by `Metadata["sender"]` by default),
+  connecting it on the sender's first message, with optional idle
+  timeout and session bound; replies carry the inbound metadata,
+  so each reaches its own sender. Pipeline mode
   (`text.NewPipeline(harness)`) runs each inbound message through
   the harness, so any text model works; `text.Config` fields set at
   Connect (instructions, tools, approval, memory, observer)
