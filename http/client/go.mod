@@ -1,4 +1,4 @@
-//v0.2.0
+//v0.3.0
 module github.com/kelchy/go-lib/http/client
 
 require (
@@ -7,6 +7,9 @@ require (
 	golang.org/x/time v0.0.0-20220722155302-e5dcc9cfc0b9
 )
 
-require golang.org/x/text v0.3.7 // indirect
+require (
+	github.com/kelchy/go-lib/common v0.0.5
+	golang.org/x/text v0.3.7 // indirect
+)
 
-go 1.18
+go 1.27.0

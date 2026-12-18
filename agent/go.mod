@@ -1,10 +1,10 @@
-//v0.1.16
+//v0.2.1
 module github.com/kelchy/go-lib/agent
 
 require (
 	github.com/anthropics/anthropic-sdk-go v1.84.0
 	github.com/coder/websocket v1.8.15
-	github.com/kelchy/go-lib/common v0.0.3
+	github.com/kelchy/go-lib/common v0.0.5
 	github.com/kelchy/go-lib/convex v0.1.1
 	github.com/kelchy/go-lib/log v0.0.10
 	github.com/kelchy/go-lib/mcp/client v0.1.1
@@ -56,4 +56,4 @@ require (
 	google.golang.org/protobuf v1.36.11 // indirect
 )
 
-go 1.26.0
+go 1.27.0
