@@ -57,9 +57,10 @@ func NewHTTP2() (Client, error) {
 			AllowHTTP: true,
 			// Pretend we are dialing a TLS endpoint.
 			// Note, we ignore the passed tls.Config
-			DialTLS: func(network, addr string, cfg *tls.Config) (net.Conn, error) {
+			DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
 				// h2c
-				return net.Dial(network, addr)
+				var d net.Dialer
+				return d.DialContext(ctx, network, addr)
 			},
 		},
 	}
