@@ -112,6 +112,8 @@ github.com/invopop/jsonschema v0.14.0 h1:MHQqLhvpNUZfw+hM3AZDYK7jxO8FZoQeQM77g8i
 github.com/invopop/jsonschema v0.14.0/go.mod h1:ygm6C2EaVNMBDPpaPlnOA2pFAxBnxGjFlMZABxm9n2I=
 github.com/kelchy/go-lib/common v0.0.3 h1:T1Wo7A/NGwnfLKoHqA4kPU/bMGybnavI/4mICpNa0rY=
 github.com/kelchy/go-lib/common v0.0.3/go.mod h1:rsl61mpfwrf5brY/4AGuFsT+Mpl8RAbvxGeDB9FWy8U=
+github.com/kelchy/go-lib/common v0.0.5 h1:xnadTraeCcafaFSFMmAvVw5pfHH/2k4ZP66fE6RagpU=
+github.com/kelchy/go-lib/common v0.0.5/go.mod h1:+IpkhGpiuZUb5YCeahesiG/o1O5DaBqCiAHdg0Xgg0M=
 github.com/kelchy/go-lib/convex v0.1.1 h1:UGXJvBy/0Rt40879iduaKIuZhpLKLSdsSuslJpENnRo=
 github.com/kelchy/go-lib/convex v0.1.1/go.mod h1:uiSktmc5rHQa4I5Fd61lq2yHOc/I1S4jLtHbF6ZJc5w=
 github.com/kelchy/go-lib/log v0.0.10 h1:K2ilS1c3pHwzXuQhKbTYagiNPYJYaGJq6BHr8TjPM2g=

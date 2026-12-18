@@ -193,4 +193,10 @@ e = voice.Bridge(ctx, media, session, voice.MuLawFormat())
   Connect (instructions, tools, approval, memory, observer)
   override the harness for that session, unset fields keep the
   harness's. Built-in channels: stdin/stdout and a REST gateway
-  (webhook in, POST out). See `text/example`.
+  (webhook in, POST out). `text.WithObserver(obs)` on the REST
+  channel observes each reply send like the http client (client
+  span, `http.client.request.duration`, trace context injected to
+  the gateway); pass the same observer in `text.Config` so the
+  send joins the turn's trace under the session's `invoke_agent`
+  span. Without an observer, sends are unchanged. See
+  `text/example`.
