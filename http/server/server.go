@@ -6,6 +6,7 @@ import (
 	"github.com/go-chi/chi"
 	"github.com/go-chi/chi/middleware"
 	"github.com/go-chi/cors"
+	"github.com/kelchy/go-lib/common"
 	"github.com/kelchy/go-lib/log"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
@@ -22,6 +23,7 @@ type Router struct {
 	logSkipPath []string
 	shutdown    *shutdown
 	timeouts    *Timeouts
+	observer    common.Observer
 }
 
 // CorsOptions takes in the options for CORS

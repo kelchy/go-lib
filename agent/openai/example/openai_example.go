@@ -1,22 +1,22 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/kelchy/go-lib/agent"
 	"github.com/kelchy/go-lib/agent/openai"
+	"github.com/kelchy/go-lib/agent/text"
 )
 
 // Smoke test for the harness + OpenAI connector: interactive CLI chat
-// with one tool. Requires OPENAI_API_KEY; the library DefaultModel
-// (gpt-5) is used unless a model is named in code.
+// with one tool, over the text layer's stdin channel. Requires
+// OPENAI_API_KEY; the library DefaultModel (gpt-5) is used unless a model
+// is named in code.
 func main() {
 	model, err := openai.New("", "")
 	if err != nil {
@@ -40,27 +40,19 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	pipeline, err := text.NewPipeline(harness)
+	if err != nil {
+		log.Fatal(err)
+	}
+	session, err := pipeline.Connect(context.Background(), text.Config{SessionID: "cli"})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer func() { _ = session.Close() }()
 
 	fmt.Println("chat with", model.Model(), "- Ctrl-D to exit")
-	scanner := bufio.NewScanner(os.Stdin)
-	for {
-		fmt.Print("> ")
-		if !scanner.Scan() {
-			fmt.Println()
-			return
-		}
-		input := strings.TrimSpace(scanner.Text())
-		if input == "" {
-			continue
-		}
-		started := time.Now()
-		result, err := harness.RunSession(context.Background(), "cli", input)
-		if err != nil {
-			log.Println("error:", err)
-			continue
-		}
-		fmt.Printf("%s\n[%d step(s), %d+%d tokens, %s]\n",
-			result.Text, result.Steps, result.Usage.InputTokens,
-			result.Usage.OutputTokens, time.Since(started).Round(time.Millisecond))
+	channel := text.NewStdinChannel(os.Stdin, os.Stdout, text.WithPrompt("\n> "))
+	if err := text.Bridge(context.Background(), channel, session); err != nil {
+		log.Fatal(err)
 	}
 }

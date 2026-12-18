@@ -77,12 +77,20 @@ func NewPipeline(harness *agent.Harness, stt STT, tts TTS, opts ...PipelineOptio
 	return &Pipeline{harness: harness, stt: stt, tts: tts, log: l}, nil
 }
 
-// Connect starts one pipeline conversation. Config.Instructions and
-// Config.Tools are ignored — the harness already carries them;
-// Voice, Language, formats, observer and session ID apply.
+// Connect starts one pipeline conversation. Config fields that are
+// set override the harness for this session only — Instructions,
+// Tools, Approval, Memory, Observer, AgentName and CaptureContent
+// clone the harness (see agent.Harness.With); unset fields keep the
+// harness's own. Voice, Language, formats and SessionID apply as
+// they do on a realtime session.
 func (p *Pipeline) Connect(ctx context.Context, cfg Config) (Session, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	harness, err := sessionHarness(p.harness, cfg)
+	if err != nil {
+		p.log.Error("AGENT_VOICE_CONNECT", err)
+		return nil, err
 	}
 	if err := cfg.Validate(); err != nil {
 		p.log.Error("AGENT_VOICE_CONNECT", err)
@@ -103,7 +111,7 @@ func (p *Pipeline) Connect(ctx context.Context, cfg Config) (Session, error) {
 	}
 	spanCtx, endSpan := SessionSpan(ctx, cfg, "pipeline", "")
 	s := &pipelineSession{
-		pipeline: p, cfg: cfg, stream: stream,
+		pipeline: p, harness: harness, cfg: cfg, stream: stream,
 		input: input, output: output,
 		events: make(chan Event, 64), endSpan: endSpan,
 	}
@@ -115,6 +123,7 @@ func (p *Pipeline) Connect(ctx context.Context, cfg Config) (Session, error) {
 
 type pipelineSession struct {
 	pipeline *Pipeline
+	harness  *agent.Harness
 	cfg      Config
 	stream   STTStream
 	input    Format
@@ -226,7 +235,7 @@ func (s *pipelineSession) respond(ctx context.Context, input string) {
 		s.mu.Unlock()
 	}()
 
-	result, err := s.pipeline.harness.RunSession(turnCtx, s.cfg.SessionID, input)
+	result, err := s.harness.RunSession(turnCtx, s.cfg.SessionID, input)
 	if err != nil {
 		if turnCtx.Err() == nil {
 			s.pipeline.log.Error("AGENT_VOICE_TURN", err)
@@ -265,4 +274,35 @@ func splitSentences(text string) []string {
 		sentences = append(sentences, rest)
 	}
 	return sentences
+}
+
+// sessionHarness clones harness with the Config overrides that are
+// set, or returns it unchanged when none are.
+func sessionHarness(harness *agent.Harness, cfg Config) (*agent.Harness, error) {
+	var opts []agent.Option
+	if cfg.Instructions != "" {
+		opts = append(opts, agent.WithSystemPrompt(cfg.Instructions))
+	}
+	if cfg.Tools != nil {
+		opts = append(opts, agent.WithToolSet(cfg.Tools...))
+	}
+	if cfg.Approval != nil {
+		opts = append(opts, agent.WithApproval(cfg.Approval))
+	}
+	if cfg.Memory != nil {
+		opts = append(opts, agent.WithMemory(cfg.Memory))
+	}
+	if cfg.Observer != nil {
+		opts = append(opts, agent.WithObserver(cfg.Observer))
+	}
+	if cfg.AgentName != "" {
+		opts = append(opts, agent.WithAgentName(cfg.AgentName))
+	}
+	if cfg.CaptureContent {
+		opts = append(opts, agent.WithCaptureContent(true))
+	}
+	if len(opts) == 0 {
+		return harness, nil
+	}
+	return harness.With(opts...)
 }

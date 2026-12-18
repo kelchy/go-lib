@@ -8,6 +8,10 @@
 // github.com/kelchy/go-lib/log. Function application errors are expected
 // outcomes, like mongo.ErrNoDocuments, so they are returned but not
 // error-logged; transport and protocol failures are logged.
+//
+// Subscribe optionally adds live query subscriptions over Convex's sync
+// WebSocket protocol. It is opt-in: no socket is dialled until the first
+// Subscribe, and HTTP behaviour is unchanged without it.
 package convex
 
 import (
@@ -46,10 +50,13 @@ type Client struct {
 	key         string
 	mutationSem chan struct{}
 
-	mu     sync.RWMutex
-	auth   string
-	admin  string
-	closed bool
+	mu       sync.RWMutex
+	auth     string
+	admin    string
+	adminKey string
+	actingAs map[string]interface{}
+	closed   bool
+	engine   *syncEngine
 }
 
 type config struct {
@@ -163,6 +170,8 @@ func NewWithOptions(ctx context.Context, uri string, opts ...Option) (*Client, e
 		mutationSem: make(chan struct{}, 1),
 		auth:        cfg.auth,
 		admin:       admin,
+		adminKey:    cfg.adminKey,
+		actingAs:    cfg.actingAs,
 	}
 	if err := client.Ready(ctx); err != nil {
 		l.Error("CONVEX_NEW", err)
@@ -218,7 +227,12 @@ func (client *Client) isClosed() bool {
 func (client *Client) Close(ctx context.Context) error {
 	client.mu.Lock()
 	client.closed = true
+	engine := client.engine
 	client.mu.Unlock()
+
+	if engine != nil {
+		engine.close()
+	}
 
 	clientsMu.Lock()
 	if clients[client.key] == client {
@@ -268,9 +282,15 @@ func (client *Client) Ready(ctx context.Context) error {
 // affects every holder of this shared singleton.
 func (client *Client) SetAuth(token string) {
 	client.mu.Lock()
-	defer client.mu.Unlock()
 	client.auth = token
 	client.admin = ""
+	client.adminKey = ""
+	client.actingAs = nil
+	engine := client.engine
+	client.mu.Unlock()
+	if engine != nil {
+		engine.reauth()
+	}
 }
 
 // SetAdminAuth sets the admin/deploy key for subsequent calls, clearing user
@@ -282,18 +302,30 @@ func (client *Client) SetAdminAuth(key string, actingAs map[string]interface{}) 
 		return err
 	}
 	client.mu.Lock()
-	defer client.mu.Unlock()
 	client.admin = admin
+	client.adminKey = key
+	client.actingAs = actingAs
 	client.auth = ""
+	engine := client.engine
+	client.mu.Unlock()
+	if engine != nil {
+		engine.reauth()
+	}
 	return nil
 }
 
 // ClearAuth removes any user or admin auth.
 func (client *Client) ClearAuth() {
 	client.mu.Lock()
-	defer client.mu.Unlock()
 	client.auth = ""
 	client.admin = ""
+	client.adminKey = ""
+	client.actingAs = nil
+	engine := client.engine
+	client.mu.Unlock()
+	if engine != nil {
+		engine.reauth()
+	}
 }
 
 func (client *Client) authorization() string {

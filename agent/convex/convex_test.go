@@ -590,7 +590,7 @@ func TestWriteTemplate(t *testing.T) {
 
 func TestExtendsAndSameMessage(t *testing.T) {
 	tool := agent.Message{Role: agent.RoleAssistant, ToolCalls: []agent.ToolCall{
-		{ID: "1", Name: "t", Arguments: json.RawMessage(`{"a":1}`)},
+		{ID: "1", Name: "t", Arguments: json.RawMessage(`{"a":1}`), Signature: []byte("sig")},
 	}}
 	cases := []struct {
 		known, messages []agent.Message
@@ -612,6 +612,8 @@ func TestExtendsAndSameMessage(t *testing.T) {
 			{ID: "1", Name: "u", Arguments: json.RawMessage(`{"a":1}`)}}}}, false},
 		{[]agent.Message{tool}, []agent.Message{{Role: agent.RoleAssistant, ToolCalls: []agent.ToolCall{
 			{ID: "1", Name: "t", Arguments: json.RawMessage(`{"a":2}`)}}}}, false},
+		{[]agent.Message{tool}, []agent.Message{{Role: agent.RoleAssistant, ToolCalls: []agent.ToolCall{
+			{ID: "1", Name: "t", Arguments: json.RawMessage(`{"a":1}`)}}}}, false},
 		{[]agent.Message{tool}, []agent.Message{tool}, true},
 	}
 	for i, tc := range cases {

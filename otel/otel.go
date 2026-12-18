@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"sort"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/kelchy/go-lib/common"
 	"github.com/kelchy/go-lib/log"
+	"github.com/prometheus/client_golang/prometheus"
 	otelapi "go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -52,6 +54,7 @@ type Client struct {
 	meterProvider  *sdkmetric.MeterProvider
 	tracer         trace.Tracer
 	meter          metric.Meter
+	promHandler    http.Handler
 	log            log.Log
 	key            string
 
@@ -70,6 +73,7 @@ type config struct {
 	resourceAttrs  map[string]interface{}
 	logType        string
 	global         bool
+	prometheus     bool
 }
 
 // Option configures a Client at construction.
@@ -179,7 +183,10 @@ func NewWithOptions(ctx context.Context, endpoint string, opts ...Option) (*Clie
 		endpoint = os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
 	}
 	parsed, err := url.Parse(endpoint)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+	if endpoint == "" && cfg.prometheus {
+		// Scrape-only: metrics are pulled via PrometheusHandler and
+		// no OTLP endpoint is needed.
+	} else if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		err = fmt.Errorf("otel endpoint %q must be an http(s) URL", endpoint)
 		l.Error("OTEL_NEW", err)
 		return nil, err
@@ -214,18 +221,37 @@ func NewWithOptions(ctx context.Context, endpoint string, opts ...Option) (*Clie
 		return nil, err
 	}
 	clients[key] = client
-	l.Out("OTEL_NEW", fmt.Sprintf("service %s exporting to %s", cfg.serviceName, endpoint))
+	if endpoint == "" {
+		l.Out("OTEL_NEW", fmt.Sprintf("service %s exposing metrics for Prometheus scraping", cfg.serviceName))
+	} else {
+		l.Out("OTEL_NEW", fmt.Sprintf("service %s exporting to %s", cfg.serviceName, endpoint))
+	}
 	return client, nil
 }
 
 func build(ctx context.Context, endpoint string, cfg config, l log.Log, key string) (*Client, error) {
-	traceExporter, err := newTraceExporter(ctx, endpoint, cfg.headers)
-	if err != nil {
-		return nil, err
+	var traceExporter sdktrace.SpanExporter
+	var readers []sdkmetric.Reader
+	var promHandler http.Handler
+	if endpoint != "" {
+		var err error
+		traceExporter, err = newTraceExporter(ctx, endpoint, cfg.headers)
+		if err != nil {
+			return nil, err
+		}
+		metricExporter, err := newMetricExporter(ctx, endpoint, cfg.headers)
+		if err != nil {
+			return nil, err
+		}
+		readers = append(readers, sdkmetric.NewPeriodicReader(metricExporter))
 	}
-	metricExporter, err := newMetricExporter(ctx, endpoint, cfg.headers)
-	if err != nil {
-		return nil, err
+	if cfg.prometheus {
+		reader, handler, err := newPrometheusReader(prometheus.NewRegistry())
+		if err != nil {
+			return nil, err
+		}
+		readers = append(readers, reader)
+		promHandler = handler
 	}
 	attrs := []attribute.KeyValue{semconv.ServiceName(cfg.serviceName)}
 	if cfg.serviceVersion != "" {
@@ -237,15 +263,19 @@ func build(ctx context.Context, endpoint string, cfg config, l log.Log, key stri
 		}
 	}
 	res := resource.NewWithAttributes(semconv.SchemaURL, attrs...)
-	tracerProvider := sdktrace.NewTracerProvider(
-		sdktrace.WithBatcher(traceExporter),
+	traceOpts := []sdktrace.TracerProviderOption{
 		sdktrace.WithResource(res),
 		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(cfg.sampleRatio))),
-	)
-	meterProvider := sdkmetric.NewMeterProvider(
-		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(metricExporter)),
-		sdkmetric.WithResource(res),
-	)
+	}
+	if traceExporter != nil {
+		traceOpts = append(traceOpts, sdktrace.WithBatcher(traceExporter))
+	}
+	tracerProvider := sdktrace.NewTracerProvider(traceOpts...)
+	meterOpts := []sdkmetric.Option{sdkmetric.WithResource(res)}
+	for _, reader := range readers {
+		meterOpts = append(meterOpts, sdkmetric.WithReader(reader))
+	}
+	meterProvider := sdkmetric.NewMeterProvider(meterOpts...)
 	otelapi.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
 		propagation.TraceContext{}, propagation.Baggage{},
 	))
@@ -260,6 +290,7 @@ func build(ctx context.Context, endpoint string, cfg config, l log.Log, key stri
 		meterProvider:  meterProvider,
 		tracer:         tracerProvider.Tracer(scopeName),
 		meter:          meterProvider.Meter(scopeName),
+		promHandler:    promHandler,
 		log:            l,
 		key:            key,
 		histograms:     map[string]metric.Float64Histogram{},
@@ -291,7 +322,7 @@ func mergeHeaders(optionHeaders map[string]string) (map[string]string, error) {
 
 func cacheKey(endpoint string, cfg config) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s|%s|%s|%g|%t", endpoint, cfg.serviceName, cfg.serviceVersion, cfg.sampleRatio, cfg.global)
+	fmt.Fprintf(&b, "%s|%s|%s|%g|%t|%t", endpoint, cfg.serviceName, cfg.serviceVersion, cfg.sampleRatio, cfg.global, cfg.prometheus)
 	for _, k := range sortedKeys(cfg.headers) {
 		fmt.Fprintf(&b, "|h:%s=%s", k, cfg.headers[k])
 	}
@@ -425,6 +456,17 @@ func (s *spanWrapper) RecordError(err error) {
 	s.span.SetStatus(codes.Error, err.Error())
 }
 
+// SetStatus marks the span outcome without recording an exception.
+// Unset and unknown values leave the status alone.
+func (s *spanWrapper) SetStatus(status common.SpanStatus) {
+	switch status {
+	case common.SpanStatusSuccess:
+		s.span.SetStatus(codes.Ok, "")
+	case common.SpanStatusFailure:
+		s.span.SetStatus(codes.Error, "")
+	}
+}
+
 func (s *spanWrapper) End() {
 	s.once.Do(func() { s.span.End() })
 }
@@ -496,4 +538,29 @@ func toKeyValue(attr common.Attr) (attribute.KeyValue, bool) {
 	default:
 		return attribute.String(attr.Key, fmt.Sprintf("%v", v)), true
 	}
+}
+
+// Extract continues an incoming trace from HTTP headers (W3C trace
+// context and baggage), so server spans parent to the caller's span.
+// Core packages match it structurally; they do not import this module.
+func (c *Client) Extract(ctx context.Context, header http.Header) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return propagation.NewCompositeTextMapPropagator(
+		propagation.TraceContext{}, propagation.Baggage{},
+	).Extract(ctx, propagation.HeaderCarrier(header))
+}
+
+// Inject propagates the trace in ctx into outgoing HTTP headers (W3C
+// trace context and baggage), so downstream server spans parent to the
+// caller's span. Core packages match it structurally; they do not
+// import this module. ctx can be nil and header must be non-nil.
+func (c *Client) Inject(ctx context.Context, header http.Header) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	propagation.NewCompositeTextMapPropagator(
+		propagation.TraceContext{}, propagation.Baggage{},
+	).Inject(ctx, propagation.HeaderCarrier(header))
 }

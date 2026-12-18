@@ -125,6 +125,12 @@ func (c *Client) Connect(ctx context.Context, cfg voice.Config) (voice.Session, 
 		c.log.Error(c.provider.LogScope+"_CONNECT", err)
 		return nil, err
 	}
+	memory, instructions, err := voice.StartMemory(ctx, cfg, c.log)
+	if err != nil {
+		c.log.Error(c.provider.LogScope+"_CONNECT", err)
+		return nil, err
+	}
+	cfg.Instructions = instructions
 	url := c.endpoint
 	if !strings.Contains(url, "model=") {
 		separator := "?"
@@ -153,7 +159,7 @@ func (c *Client) Connect(ctx context.Context, cfg voice.Config) (voice.Session, 
 	}
 	spanCtx, endSpan := voice.SessionSpan(ctx, cfg, c.provider.Name, c.model)
 	s := &connSession{
-		client: c, cfg: cfg, conn: conn, input: input, output: output,
+		client: c, cfg: cfg, memory: memory, conn: conn, input: input, output: output,
 		events: make(chan voice.Event, 64), endSpan: endSpan,
 		ready: make(chan error, 1),
 	}
@@ -251,6 +257,7 @@ func languageCode(tag string) string {
 type connSession struct {
 	client *Client
 	cfg    voice.Config
+	memory *voice.TranscriptMemory
 	conn   *websocket.Conn
 	input  voice.Format
 	output voice.Format
@@ -419,7 +426,11 @@ func (s *connSession) dispatch(event serverEvent) {
 		}
 	case "conversation.item.input_audio_transcription.completed":
 		if event.Transcript != "" {
+			err := s.memory.Record(agent.RoleUser, event.Transcript)
 			s.emit(voice.Event{Type: voice.EventUserTranscript, Text: event.Transcript, Final: true})
+			if err != nil {
+				s.emit(voice.Event{Type: voice.EventError, Err: err})
+			}
 		}
 	case "response.output_audio.delta", "response.audio.delta":
 		raw, err := base64.StdEncoding.DecodeString(event.Delta)
@@ -466,7 +477,11 @@ func (s *connSession) dispatch(event serverEvent) {
 		s.agentText.Reset()
 		s.mu.Unlock()
 		if text != "" {
+			err := s.memory.Record(agent.RoleAssistant, text)
 			s.emit(voice.Event{Type: voice.EventAgentTranscript, Text: text, Final: true})
+			if err != nil {
+				s.emit(voice.Event{Type: voice.EventError, Err: err})
+			}
 		}
 		var usage *agent.Usage
 		if event.Response != nil && event.Response.Usage != nil {

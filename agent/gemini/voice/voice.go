@@ -124,6 +124,12 @@ func (c *Client) Connect(ctx context.Context, cfg voice.Config) (voice.Session, 
 		c.log.Error("AGENT_VOICE_GEMINI_CONNECT", err)
 		return nil, err
 	}
+	memory, instructions, err := voice.StartMemory(ctx, cfg, c.log)
+	if err != nil {
+		c.log.Error("AGENT_VOICE_GEMINI_CONNECT", err)
+		return nil, err
+	}
+	cfg.Instructions = instructions
 	url := c.endpoint
 	if !strings.Contains(url, "key=") {
 		separator := "?"
@@ -149,7 +155,7 @@ func (c *Client) Connect(ctx context.Context, cfg voice.Config) (voice.Session, 
 	}
 	spanCtx, endSpan := voice.SessionSpan(ctx, cfg, "gemini", c.model)
 	s := &Session{
-		client: c, cfg: cfg, conn: conn, input: input, output: output,
+		client: c, cfg: cfg, memory: memory, conn: conn, input: input, output: output,
 		events: make(chan voice.Event, 64), endSpan: endSpan,
 		ready: make(chan error, 1), cancelled: map[string]bool{},
 	}
@@ -226,6 +232,7 @@ func setupMessage(model string, cfg voice.Config) map[string]interface{} {
 type Session struct {
 	client *Client
 	cfg    voice.Config
+	memory *voice.TranscriptMemory
 	conn   *websocket.Conn
 	input  voice.Format
 	output voice.Format
@@ -477,11 +484,21 @@ func (s *Session) dispatch(message serverMessage) {
 		s.agentText.Reset()
 		s.usage = nil
 		s.mu.Unlock()
+		var saveErrs []error
 		if user != "" {
+			if err := s.memory.Record(agent.RoleUser, user); err != nil {
+				saveErrs = append(saveErrs, err)
+			}
 			s.emit(voice.Event{Type: voice.EventUserTranscript, Text: user, Final: true})
 		}
 		if agentText != "" {
+			if err := s.memory.Record(agent.RoleAssistant, agentText); err != nil {
+				saveErrs = append(saveErrs, err)
+			}
 			s.emit(voice.Event{Type: voice.EventAgentTranscript, Text: agentText, Final: true})
+		}
+		for _, err := range saveErrs {
+			s.emit(voice.Event{Type: voice.EventError, Err: err})
 		}
 		s.emit(voice.Event{Type: voice.EventTurnComplete, Usage: usage})
 	}

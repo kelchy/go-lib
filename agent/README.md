@@ -33,6 +33,15 @@ result, e := harness.Run(ctx, "summarise today's alerts")
 ```
 result, e := harness.RunSession(ctx, sessionID, input)
 ```
+- Per-session variants clone the harness instead of rebuilding it:
+  options replace the setting they name (`WithTools` adds,
+  `WithToolSet` replaces), the original is unchanged
+```
+sessionHarness, e := harness.With(
+        agent.WithSystemPrompt("You are a billing agent."),
+        agent.WithMemory(agentconvex.FromEnv()),
+)
+```
 - Policy: approve or deny tool calls before they run; a denial is fed back
   to the model, and tool errors likewise never kill the run
 ```
@@ -144,7 +153,14 @@ lead, e := agent.New(anthropicModel,
   `voice.ALawFormat`, `voice.Convert`), so a telephony transport can
   stay in G.711 while providers speak PCM16. Tool calls execute
   through the same `agent.Tool` values, approval policy and observer
-  as the text harness. See `example/voice`
+  as the text harness. `Config.Memory` (with `SessionID`) gives a
+  session history with no project wiring: realtime connectors load
+  the last 20 stored turns into the instructions at Connect and save
+  each final transcript back; the pipeline hands the store to its
+  harness, which loads/saves the full history per turn. Config
+  fields set at Connect override the pipeline harness for that
+  session (instructions, tools, approval, memory, observer) —
+  nothing set is ignored. See `example/voice`
   (`-provider openai`, `-provider grok`, `-provider gemini`)
 ```
 client, e := openaivoice.New("", "") // agent/openai/voice, DefaultModel
@@ -154,8 +170,27 @@ session, e := client.Connect(ctx, voice.Config{
         Instructions: "You are a support agent.",
         Voice:        "marin",
         Tools:        tools,
+        Memory:       agentconvex.FromEnv(), // optional, needs SessionID
+        SessionID:    threadID,
         InputFormat:  voice.MuLawFormat(), // telephony in
         OutputFormat: voice.MuLawFormat(), // telephony out
 })
 e = voice.Bridge(ctx, media, session, voice.MuLawFormat())
 ```
+- Text: `agent/text` is the messaging layer — one `text.Session`
+  interface over text channels (SMS, RCS, iMessage), mirroring
+  voice. The library owns no transport or provider connector: a
+  project implements `text.Channel` over its own transport (for
+  example a REST client to a messaging gateway) and `text.Bridge`
+  pumps messages between channel and session. For a gateway
+  serving many senders on one channel, `text.Route` keeps one
+  session per sender (keyed by `Metadata["sender"]` by default),
+  connecting it on the sender's first message, with optional idle
+  timeout and session bound; replies carry the inbound metadata,
+  so each reaches its own sender. Pipeline mode
+  (`text.NewPipeline(harness)`) runs each inbound message through
+  the harness, so any text model works; `text.Config` fields set at
+  Connect (instructions, tools, approval, memory, observer)
+  override the harness for that session, unset fields keep the
+  harness's. Built-in channels: stdin/stdout and a REST gateway
+  (webhook in, POST out). See `text/example`.

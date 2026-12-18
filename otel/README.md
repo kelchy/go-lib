@@ -49,3 +49,25 @@ obs.Histogram(ctx, "gen_ai.client.token.usage", 128,
   OpenTelemetry globals for third-party instrumentation.
 - `Shutdown` flushes, stops the providers and clears the singleton cache;
   call it on exit.
+- Or expose metrics for Prometheus-style scraping instead of (or as
+  well as) pushing them. `WithPrometheus()` makes the endpoint
+  optional; mount the handler and a scraper such as Grafana Alloy or
+  Prometheus polls it. Scraping is metrics-only — traces still push
+  over OTLP to the endpoint (point it at Alloy's OTLP receiver), and
+  with no endpoint spans are created but not exported. With an
+  endpoint, metrics both push and scrape.
+```
+obs, e := otel.NewWithOptions(ctx, "",
+        otel.WithServiceName("support-agent"),
+        otel.WithPrometheus(),
+)
+router.SetObserver(obs)
+router.SetLogSkipPath([]string{"/", "/metrics"})
+router.Get("/metrics", obs.PrometheusHandler().ServeHTTP)
+```
+  The handler serves the Prometheus text exposition format (the open
+  format Prometheus defined and OpenMetrics standardised) from a
+  private registry, and 404s if the client was not constructed
+  `WithPrometheus`, so mounting it unconditionally is safe. Only this
+  module gains the Prometheus exporter dependency; core and http
+  modules import neither OpenTelemetry nor Prometheus.

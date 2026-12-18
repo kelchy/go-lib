@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"crypto/tls"
 	"golang.org/x/net/http2"
+	"github.com/kelchy/go-lib/common"
 	"github.com/kelchy/go-lib/log"
 )
 
@@ -21,6 +22,7 @@ type Client struct {
 	timeout	int
 	log	log.Log
 	JSON	bool
+	observer common.Observer
 }
 
 // New - creates an returns http client
@@ -122,12 +124,19 @@ func (c Client) req(ctx context.Context, method string, url string, data []byte,
 		defer cancel()
 	}
 
+	started := time.Now()
+	ctx, span := c.startSpan(ctx, strings.ToUpper(method), url)
+	status := 0
+	var reqErr error
+	defer func() { c.finishSpan(ctx, span, strings.ToUpper(method), status, started, reqErr) }()
+
 	var res Res
 	res.log = c.log
 	req, e := http.NewRequestWithContext(ctx, strings.ToUpper(method), url, bytes.NewBuffer(data))
 	if e != nil {
 		c.log.Error("HTTPC_NEW", e)
 		res.Error = e
+		reqErr = e
 		return res
 	}
 
@@ -136,13 +145,16 @@ func (c Client) req(ctx context.Context, method string, url string, data []byte,
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
+	c.inject(ctx, req.Header)
 
 	resp, e := c.Client.Do(req)
 	if e != nil {
 		c.log.Error("HTTPC_DO", e)
 		res.Error = e
+		reqErr = e
 		return res
 	}
+	status = resp.StatusCode
 	res.Response = *resp
 	if c.JSON {
 		res.JSONparse()
