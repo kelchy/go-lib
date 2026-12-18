@@ -1,4 +1,4 @@
-//v0.1.3
+//v0.2.0
 module github.com/kelchy/go-lib/log
 
-go 1.18
+go 1.27.0

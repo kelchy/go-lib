@@ -29,7 +29,7 @@ func New(logtype string) (Log, error) {
 	var l Log
 	var e error
 	if !isValid(logtype) {
-		e = errors.New("Invalid log type")
+		e = errors.New("invalid log type")
 		return l, e
 	}
 	l.config = logtype
