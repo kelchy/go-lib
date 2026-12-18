@@ -1,4 +1,4 @@
-//v0.2.0
+//v0.2.1
 module github.com/kelchy/go-lib/otel
 
 go 1.27.0
