@@ -198,5 +198,8 @@ e = voice.Bridge(ctx, media, session, voice.MuLawFormat())
   span, `http.client.request.duration`, trace context injected to
   the gateway); pass the same observer in `text.Config` so the
   send joins the turn's trace under the session's `invoke_agent`
-  span. Without an observer, sends are unchanged. See
-  `text/example`.
+  span. Without an observer, sends are unchanged. Every REST send
+  carries an `Idempotency-Key` header —
+  `Metadata["idempotency_key"]` if the app sets it, else
+  `Message.ID`, else a new random key — so a gateway that honours
+  it never delivers one send twice. See `text/example`.
