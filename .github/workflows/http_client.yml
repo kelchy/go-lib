@@ -13,6 +13,8 @@ jobs:
     name: go-publish-http-client
     if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
     - name: Checkout repository
@@ -30,7 +32,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@v3
       with:
-        go-version: '^1.18.1'
+        go-version: '^1.27.0'
         cache: true
         cache-dependency-path: http/client/go.sum
 
@@ -38,11 +40,7 @@ jobs:
       run: make test-http SUB=client
 
     - name: Create a GitHub release
-      uses: actions/create-release@v1
-      with:
-        tag_name: http/client/v${{ env.VERSION }}
-        release_name: Release http/client/v${{ env.VERSION }}
-        body: |
-          Release: http/client/v${{ env.VERSION }}
+      run: |
+        gh release create "http/client/v${VERSION}" --title "Release http/client/v${VERSION}" --notes "Release: http/client/v${VERSION}"
       env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

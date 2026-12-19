@@ -1,4 +1,4 @@
-//v0.3.0
+//v0.3.1
 module github.com/kelchy/go-lib/http/client
 
 require (
