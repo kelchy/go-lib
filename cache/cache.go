@@ -103,6 +103,11 @@ type Config[K comparable, V any] struct {
 	// ServeStale serves the stale answer in TTL mode when a reload
 	// fails. It has no effect in other modes.
 	ServeStale bool
+	// MaxStale bounds how old a kept answer may be when it is served
+	// after a failed load, in Fallback mode and in TTL mode with
+	// ServeStale. An answer older than MaxStale is refused and the
+	// load's error is returned instead. Zero means no bound.
+	MaxStale time.Duration
 	// Probe optionally reports whether the source answers, for Ready.
 	Probe func(ctx context.Context) error
 	// Store defaults to an in-memory store.
@@ -154,6 +159,9 @@ func New[K comparable, V any](cfg Config[K, V]) (*Cache[K, V], error) {
 	}
 	if cfg.Timeout < 0 {
 		return nil, errors.New("cache: Timeout must not be negative")
+	}
+	if cfg.MaxStale < 0 {
+		return nil, errors.New("cache: MaxStale must not be negative")
 	}
 	c := &Cache[K, V]{
 		cfg:   cfg,
@@ -293,6 +301,11 @@ func (c *Cache[K, V]) doLoad(ctx context.Context, key K, fallback Entry[V], hasF
 		return zero, err
 	}
 	if hasFallback && (c.cfg.Mode == Fallback || c.cfg.ServeStale) {
+		if c.cfg.MaxStale > 0 && c.now().Sub(fallback.StoredAt) > c.cfg.MaxStale {
+			c.observe(ctx, "stale_refused")
+			var zero V
+			return zero, err
+		}
 		c.observe(ctx, "fallback")
 		return fallback.Value, nil
 	}

@@ -30,6 +30,12 @@ cfg, err := c.Get(ctx, tenantID)
   a newer local `Set` or `Delete` it raced with. `Load` is optional
   and loads a single missing key.
 
+`MaxStale` bounds how old a kept answer may be when it is served
+after a failed load, in Fallback mode and in TTL mode with
+`ServeStale`: an answer older than `MaxStale` is refused and the
+load's error is returned instead, so a long outage does not keep
+acting on old answers. Zero (the default) means no bound.
+
 Concurrent loads of the same key collapse into one (singleflight).
 `Timeout` bounds one load separate from the caller's context, so a
 hung source falls back quickly. The cache starts no goroutines of its
@@ -62,6 +68,7 @@ otel singleton). Nil means no telemetry and no extra import. Loads and
 refreshes emit `cache.load` / `cache.refresh` spans and a
 `cache.load.duration` histogram; every request counts into
 `cache.requests` with `cache.mode` and `cache.result`
-(`hit`, `load`, `fallback`, `not_found`, `load_error`, `miss`,
-`refresh`, `refresh_error`, `store_error`) attributes. Keys and
+(`hit`, `load`, `fallback`, `stale_refused`, `not_found`,
+`load_error`, `miss`, `refresh`, `refresh_error`, `store_error`)
+attributes. Keys and
 values are never recorded.

@@ -145,6 +145,7 @@ func TestNewValidation(t *testing.T) {
 		"ttl no ttl":        {Mode: cache.TTL, Load: load},
 		"periodic no every": {Mode: cache.Periodic, LoadAll: loadAll},
 		"negative timeout":  {Load: load, Timeout: -time.Second},
+		"negative maxstale": {Load: load, MaxStale: -time.Second},
 	} {
 		if _, err := cache.New(cfg); err == nil {
 			t.Errorf("%s: expected error", name)
@@ -271,6 +272,57 @@ func TestTTL(t *testing.T) {
 		}
 		if !serveStale && !errors.Is(err, errBoom) {
 			t.Fatalf("no-stale err = %v", err)
+		}
+	}
+}
+
+func TestMaxStale(t *testing.T) {
+	for _, mode := range []cache.Mode{cache.Fallback, cache.TTL} {
+		for _, maxStale := range []time.Duration{5 * time.Minute, 0} {
+			clock := newClock()
+			obs := &fakeObserver{}
+			fail := false
+			c := mustNew(t, cache.Config[string, string]{
+				Mode: mode, TTL: time.Minute, ServeStale: true,
+				MaxStale: maxStale, Now: clock.Now, Observer: obs,
+				Load: func(context.Context, string) (string, error) {
+					if fail {
+						return "", errBoom
+					}
+					return "v", nil
+				},
+			})
+			ctx := context.Background()
+			if v, err := c.Get(ctx, "a"); err != nil || v != "v" {
+				t.Fatalf("mode %v maxStale %v: Get = %q, %v", mode, maxStale, v, err)
+			}
+			fail = true
+			// At the bound the kept answer is still served; with no
+			// bound it is served however old it is.
+			clock.Advance(5 * time.Minute)
+			if v, err := c.Get(ctx, "a"); err != nil || v != "v" {
+				t.Fatalf("mode %v maxStale %v at bound: Get = %q, %v", mode, maxStale, v, err)
+			}
+			clock.Advance(time.Nanosecond)
+			v, err := c.Get(ctx, "a")
+			if maxStale == 0 {
+				if err != nil || v != "v" {
+					t.Fatalf("mode %v unbounded: Get = %q, %v", mode, v, err)
+				}
+				continue
+			}
+			if !errors.Is(err, errBoom) {
+				t.Fatalf("mode %v past bound: err = %v, want load error", mode, err)
+			}
+			found := false
+			for _, result := range obs.counters {
+				if result == "stale_refused" {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("mode %v past bound: counters %v, want stale_refused", mode, obs.counters)
+			}
 		}
 	}
 }
