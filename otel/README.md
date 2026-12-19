@@ -30,6 +30,13 @@ defer obs.Shutdown(ctx)
   `OTEL_SERVICE_NAME` and `OTEL_EXPORTER_OTLP_HEADERS` fallbacks also
   work, and `WithHeaders` merges over both. Traces go to
   `<endpoint>/v1/traces`, metrics to `<endpoint>/v1/metrics`.
+- The resource carries `service.instance.id` defaulting to the
+  hostname (the pod name on Kubernetes), or a generated UUID when the
+  hostname cannot be read, so replicas export separate metric series
+  instead of merging into one. Override it with
+  `WithResourceAttributes(map[string]interface{}{"service.instance.id": "..."})`,
+  `OTEL_SERVICE_INSTANCE_ID`, or a `service.instance.id` entry in
+  `OTEL_RESOURCE_ATTRIBUTES`, in that order.
 - Plug it into packages that accept an observer
 ```
 harness, e := agent.New(model, agent.WithObserver(obs), ...)
@@ -44,6 +51,11 @@ defer span.End()
 obs.Histogram(ctx, "gen_ai.client.token.usage", 128,
         common.StringAttr("gen_ai.token.type", "input"))
 ```
+- `Histogram` picks unit and buckets by name, per the OpenTelemetry
+  semantic conventions: `*.duration` histograms get unit `s` and
+  second-scale buckets (`gen_ai.client.operation.duration` extends to
+  81.92s), and `gen_ai.client.token.usage` gets unit `{token}` and
+  token buckets. Other names keep the SDK defaults.
 - `Tracer(name)` / `Meter(name)` expose the providers for code that wants
   the OpenTelemetry API directly. `WithGlobal()` also installs them as the
   OpenTelemetry globals for third-party instrumentation.

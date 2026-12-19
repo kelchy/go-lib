@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -175,9 +177,30 @@ func (c *restChannel) ReadMessage(ctx context.Context) (Message, error) {
 	}
 }
 
+var randRead = rand.Read
+
+// idempotencyKey resolves the Idempotency-Key for one send:
+// Metadata["idempotency_key"] if the app sets it, else Message.ID,
+// else a new random key, so a gateway that honours the header
+// never delivers one send twice and apps need not set a key.
+func idempotencyKey(msg Message) (string, error) {
+	if key := msg.Metadata["idempotency_key"]; key != "" {
+		return key, nil
+	}
+	if msg.ID != "" {
+		return msg.ID, nil
+	}
+	var b [16]byte
+	if _, err := randRead(b[:]); err != nil {
+		return "", fmt.Errorf("text gateway send: idempotency key: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
 // WriteMessage POSTs one outbound message to the gateway. The
 // recipient comes from Metadata["to"], else Metadata["sender"]
-// (reply), else the WithRecipient default. With WithObserver the
+// (reply), else the WithRecipient default. Every send carries an
+// Idempotency-Key header (see idempotencyKey). With WithObserver the
 // send is observed (client span, duration histogram, trace context
 // injected); ctx parents the span, so Bridge passing the turn's
 // session context joins the send to the turn's trace. ctx can be
@@ -202,7 +225,13 @@ func (c *restChannel) WriteMessage(ctx context.Context, msg Message) error {
 		reqErr = err
 		return err
 	}
+	key, err := idempotencyKey(msg)
+	if err != nil {
+		reqErr = err
+		return err
+	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", key)
 	if c.apiKey != "" {
 		value := c.apiKey
 		if strings.EqualFold(c.authHdr, "Authorization") {
