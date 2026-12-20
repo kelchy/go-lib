@@ -276,7 +276,7 @@ func toContent(message agent.Message, toolNames map[string]string) (*genai.Conte
 		if message.Content != "" {
 			content.Parts = append(content.Parts, &genai.Part{Text: message.Content})
 		}
-		for _, call := range message.ToolCalls {
+		for i, call := range message.ToolCalls {
 			args := map[string]any{}
 			if len(call.Arguments) > 0 {
 				if err := json.Unmarshal(call.Arguments, &args); err != nil {
@@ -284,9 +284,18 @@ func toContent(message agent.Message, toolNames map[string]string) (*genai.Conte
 				}
 			}
 			toolNames[call.ID] = call.Name
+			signature := call.Signature
+			if i == 0 && len(signature) == 0 {
+				// A call made by another provider has no thought
+				// signature; Gemini's documented placeholder lets
+				// it continue that history instead of rejecting
+				// the request. Only the first call of a turn is
+				// validated, so later calls keep their shape.
+				signature = []byte("skip_thought_signature_validator")
+			}
 			content.Parts = append(content.Parts, &genai.Part{
 				FunctionCall:     &genai.FunctionCall{ID: call.ID, Name: call.Name, Args: args},
-				ThoughtSignature: call.Signature,
+				ThoughtSignature: signature,
 			})
 		}
 		if len(content.Parts) == 0 {

@@ -312,3 +312,31 @@ func TestCompleteErrors(t *testing.T) {
 		}
 	}
 }
+
+// A tool call made by another provider has no thought signature; the first
+// call of the turn gets Gemini's documented placeholder so the history is
+// accepted, later calls and signed calls are unchanged.
+func TestToContent_PlaceholderSignatureForForeignToolCalls(t *testing.T) {
+	content, err := toContent(agent.Message{Role: agent.RoleAssistant, ToolCalls: []agent.ToolCall{
+		{ID: "a", Name: "x"},
+		{ID: "b", Name: "y"},
+	}}, map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(content.Parts[0].ThoughtSignature); got != "skip_thought_signature_validator" {
+		t.Fatalf("first signature = %q", got)
+	}
+	if len(content.Parts[1].ThoughtSignature) != 0 {
+		t.Fatalf("second signature = %q, want none", content.Parts[1].ThoughtSignature)
+	}
+	signed, err := toContent(agent.Message{Role: agent.RoleAssistant, ToolCalls: []agent.ToolCall{
+		{ID: "a", Name: "x", Signature: []byte("sig")},
+	}}, map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(signed.Parts[0].ThoughtSignature); got != "sig" {
+		t.Fatalf("signed signature = %q", got)
+	}
+}
