@@ -133,9 +133,11 @@ harness, e := agent.New(model,
   to the backup. It switches per model call, so a run that already ran
   tools carries on without running them again. A cancelled context never
   falls back, and when both models fail the error holds both causes.
-  Histories can mix providers: Gemini accepts tool calls made by another
-  provider (documented placeholder thought signature) and Anthropic
-  renames repeated tool-call IDs from other providers, with their results.
+  Histories can mix providers: Gemini sends a placeholder thought
+  signature with the first unsigned tool call of a turn — another
+  provider's call, or one stored before signatures were carried — and
+  Anthropic renames repeated tool-call IDs from other providers, with
+  their results.
 ```
 primary, e := gemini.New("", "")
 backup, e := anthropic.New("", "")

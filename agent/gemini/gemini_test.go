@@ -313,9 +313,10 @@ func TestCompleteErrors(t *testing.T) {
 	}
 }
 
-// A tool call made by another provider has no thought signature; the first
-// call of the turn gets Gemini's documented placeholder so the history is
-// accepted, later calls and signed calls are unchanged.
+// An unsigned tool call — another provider's, or one stored before
+// signatures were carried — gets a placeholder thought signature on the
+// first call of the turn so the history is accepted; later calls and
+// signed calls are unchanged.
 func TestToContent_PlaceholderSignatureForForeignToolCalls(t *testing.T) {
 	content, err := toContent(agent.Message{Role: agent.RoleAssistant, ToolCalls: []agent.ToolCall{
 		{ID: "a", Name: "x"},
