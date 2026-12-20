@@ -127,6 +127,27 @@ harness, e := agent.New(model,
         agent.WithTools(...),
 )
 ```
+- A backup model is optional: `agent/fallback` wraps a primary and a
+  backup into one `agent.Model`. Each completion goes to the primary; when
+  it fails (an overload, a rate limit, an outage), the same request goes
+  to the backup. It switches per model call, so a run that already ran
+  tools carries on without running them again. A cancelled context never
+  falls back, and when both models fail the error holds both causes.
+  Histories can mix providers: Gemini sends a placeholder thought
+  signature with the first unsigned tool call of a turn — another
+  provider's call, or one stored before signatures were carried — and
+  Anthropic renames repeated tool-call IDs from other providers, with
+  their results.
+```
+primary, e := gemini.New("", "")
+backup, e := anthropic.New("", "")
+model, e := fallback.New(primary, backup,
+        fallback.WithOnFallback(func(e error) { log.Error("MODEL_FALLBACK", e) }),
+)
+harness, e := agent.New(model, agent.WithSystemPrompt("..."))
+```
+  `fallback.WithShouldFallback(func(error) bool)` narrows which errors
+  switch; by default every primary error does.
 - Using several providers is several harnesses in one program — pick
   any subset: the first leads, the rest plug in as subagent tools. See
   `example/providers` for a runnable version

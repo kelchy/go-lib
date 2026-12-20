@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 
 	sdk "github.com/anthropics/anthropic-sdk-go"
@@ -194,7 +195,7 @@ func (c *Client) params(req agent.Request) (sdk.MessageNewParams, error) {
 	if req.System != "" {
 		params.System = append(params.System, sdk.TextBlockParam{Text: req.System})
 	}
-	for _, message := range req.Messages {
+	for _, message := range uniqueToolIDs(req.Messages) {
 		converted, system, err := toMessageParam(message)
 		if err != nil {
 			return sdk.MessageNewParams{}, err
@@ -216,6 +217,51 @@ func (c *Client) params(req agent.Request) (sdk.MessageNewParams, error) {
 		params.Tools = append(params.Tools, converted)
 	}
 	return params, nil
+}
+
+// toolIDChars are the characters Anthropic accepts in a tool_use id.
+var toolIDChars = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
+
+// uniqueToolIDs returns messages with every tool call ID unique and made of
+// characters Anthropic accepts, renaming each tool result with its call.
+// Other providers' histories may repeat IDs (Gemini numbers calls per
+// response: call_1, call_2, ...), which a request to Anthropic rejects.
+// messages is not modified.
+func uniqueToolIDs(messages []agent.Message) []agent.Message {
+	out := make([]agent.Message, len(messages))
+	seen := map[string]bool{}
+	renamed := map[string]string{} // the latest assistant message's calls
+	for i, message := range messages {
+		out[i] = message
+		switch message.Role {
+		case agent.RoleAssistant:
+			if len(message.ToolCalls) == 0 {
+				continue
+			}
+			renamed = map[string]string{}
+			calls := make([]agent.ToolCall, len(message.ToolCalls))
+			for j, call := range message.ToolCalls {
+				base := toolIDChars.ReplaceAllString(call.ID, "_")
+				if base == "" {
+					base = "call"
+				}
+				id := base
+				for n := 2; seen[id]; n++ {
+					id = fmt.Sprintf("%s_%d", base, n)
+				}
+				seen[id] = true
+				renamed[call.ID] = id
+				call.ID = id
+				calls[j] = call
+			}
+			out[i].ToolCalls = calls
+		case agent.RoleTool:
+			if id, ok := renamed[message.ToolCallID]; ok {
+				out[i].ToolCallID = id
+			}
+		}
+	}
+	return out
 }
 
 func toMessageParam(message agent.Message) (sdk.MessageParam, string, error) {
