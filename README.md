@@ -97,7 +97,7 @@ and releases independently (see [Releases](#releases)).
 | [`http/server`](http/server/README.md) | HTTP router/server with middleware, CORS, static files, h2c, graceful shutdown with draining, connection timeouts, opt-in observability. |
 | [`http/client`](http/client/README.md) | HTTP client with rate limiting and opt-in observability (client spans, duration histogram, trace propagation). |
 | [`mongo`](mongo/README.md) | MongoDB wrapper with driver-free index and atomic claim options — callers need not import the Mongo driver to build arguments. |
-| [`redis`](redis/example/redis_example.go) | Redis client: get/set with TTL, keys, distributed lock/unlock, TLS client certificates. |
+| [`redis`](redis/README.md) | Redis client: get/set with TTL, keys, distributed lock/unlock, TLS client certificates. |
 | [`convex`](convex/README.md) | Convex HTTP API client: call deployed query/mutation/action functions, with optional pub/sub for session-owner messages. |
 | [`rmq/publisher`](rmq/publisher/README.md) | RabbitMQ publisher, simpler and safer than the raw client. |
 | [`rmq/consumer`](rmq/consumer/README.md) | RabbitMQ consumer with the same shape as the publisher. |
@@ -110,8 +110,8 @@ and releases independently (see [Releases](#releases)).
 | Module | Purpose |
 |---|---|
 | [`otel`](otel/README.md) | OpenTelemetry singleton: one client owns tracer/meter providers and the OTLP/HTTP exporter, plugs into every go-lib observer hook, optional Prometheus scrape endpoint. |
-| [`common`](common/observer.go) | Shared contracts, notably `common.Observer` — the dependency-free observability interface packages accept, so cores import no OpenTelemetry. |
-| [`log`](log/example/log_example.go) | Scoped structured logging used across go-lib (`AGENT_*`, `OTEL_*`, …), plain or JSON. |
+| [`common`](common/README.md) | Shared contracts, notably `common.Observer` — the dependency-free observability interface packages accept, so cores import no OpenTelemetry. |
+| [`log`](log/README.md) | Scoped structured logging used across go-lib (`AGENT_*`, `OTEL_*`, …), plain or JSON. |
 
 ## Observability
 
@@ -151,7 +151,7 @@ publishes the GitHub release. There are no manual tags. Depend on modules
 with normal Go version pins, e.g.:
 
 ```bash
-go get github.com/kelchy/go-lib/agent@v0.2.1
+go get github.com/kelchy/go-lib/agent@v0.2.2
 ```
 
 ## Development
