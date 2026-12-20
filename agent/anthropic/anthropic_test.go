@@ -234,3 +234,35 @@ func TestCompleteErrors(t *testing.T) {
 		}
 	}
 }
+
+// A history from another provider that repeats tool call IDs, or uses
+// characters Anthropic rejects, gets unique valid IDs, each tool result
+// following its call; the caller's messages are unchanged.
+func TestUniqueToolIDs(t *testing.T) {
+	in := []agent.Message{
+		{Role: agent.RoleUser, Content: "hi"},
+		{Role: agent.RoleAssistant, ToolCalls: []agent.ToolCall{{ID: "call_1", Name: "a"}, {ID: "call_2", Name: "b"}}},
+		{Role: agent.RoleTool, ToolCallID: "call_1", Content: "a1"},
+		{Role: agent.RoleTool, ToolCallID: "call_2", Content: "b1"},
+		{Role: agent.RoleAssistant, Content: "done"},
+		{Role: agent.RoleAssistant, ToolCalls: []agent.ToolCall{{ID: "call_1", Name: "a"}, {ID: "x.y", Name: "c"}, {ID: "", Name: "d"}}},
+		{Role: agent.RoleTool, ToolCallID: "call_1", Content: "a2"},
+		{Role: agent.RoleTool, ToolCallID: "x.y", Content: "c2"},
+		{Role: agent.RoleTool, ToolCallID: "", Content: "d2"},
+		{Role: agent.RoleTool, ToolCallID: "unknown", Content: "e"},
+	}
+	out := uniqueToolIDs(in)
+	got := []string{out[1].ToolCalls[0].ID, out[1].ToolCalls[1].ID, out[2].ToolCallID, out[3].ToolCallID,
+		out[5].ToolCalls[0].ID, out[5].ToolCalls[1].ID, out[5].ToolCalls[2].ID,
+		out[6].ToolCallID, out[7].ToolCallID, out[8].ToolCallID, out[9].ToolCallID}
+	want := []string{"call_1", "call_2", "call_1", "call_2", "call_1_2", "x_y", "call",
+		"call_1_2", "x_y", "call", "unknown"}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("ids %v, want %v", got, want)
+		}
+	}
+	if in[5].ToolCalls[0].ID != "call_1" || in[6].ToolCallID != "call_1" {
+		t.Fatal("caller's messages were modified")
+	}
+}
