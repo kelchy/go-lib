@@ -86,7 +86,7 @@ and releases independently (see [Releases](#releases)).
 
 | Module | Purpose |
 |---|---|
-| [`agent`](agent/README.md) | Agent harness: model/tool run loop, sessions and memory, approval policy, hooks, history compaction, structured output, subagents. Provider connectors are opt-in packages inside the module: `agent/anthropic`, `agent/openai`, `agent/gemini`, `agent/grok` (text), `agent/openai/voice`, `agent/grok/voice`, `agent/gemini/voice` (realtime speech), `agent/voice` and `agent/text` (generic session/channel layers with stdin and REST channels, per-sender routing), `agent/mcp` (MCP tools as agent tools), `agent/convex` (shared session memory in Convex). |
+| [`agent`](agent/README.md) | Agent harness: model/tool run loop, sessions and memory, approval policy, hooks, history compaction, structured output, subagents. Provider connectors are opt-in packages inside the module: `agent/anthropic`, `agent/openai`, `agent/gemini`, `agent/grok` (text), `agent/openai/voice`, `agent/grok/voice`, `agent/gemini/voice` (realtime speech), `agent/voice` and `agent/text` (generic session/channel layers with stdin and REST channels, per-sender routing), `agent/mcp` (MCP tools as agent tools), `agent/convex` (shared session memory in Convex), `agent/fallback` (optional backup model when the primary fails, per model call). |
 | [`mcp/client`](mcp/client/README.md) | Model Context Protocol client over Streamable HTTP or a stdio subprocess: call tools, read resources and prompts. |
 | [`mcp/server`](mcp/server/README.md) | MCP server: register tools, prompts and resources; serve over stdio or mount on an existing router. |
 
@@ -151,7 +151,7 @@ publishes the GitHub release. There are no manual tags. Depend on modules
 with normal Go version pins, e.g.:
 
 ```bash
-go get github.com/kelchy/go-lib/agent@v0.2.2
+go get github.com/kelchy/go-lib/agent@v0.3.0
 ```
 
 ## Development
