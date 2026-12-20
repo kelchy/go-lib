@@ -1,5 +1,10 @@
 # Repository instructions
 
+## Purpose
+
+- go-lib exists so any developer can discover what it can do from its documentation alone: the root `README.md` describes what the library is for, its features and every module, and each module `README.md` shows how to use that module. Keep them current so a developer evaluating or adopting go-lib never has to read source to learn what is available.
+- The project is in constant development: new modules, features and releases land frequently. Agents working with go-lib must fetch the latest state from time to time — check current `main`, open pull requests and the latest module releases before building on it, and do not rely on stale knowledge of its modules, APIs or versions.
+
 - Maintain 100% unit test coverage for every package. Add or update unit tests for uncovered behavior and edge cases whenever you change code.
 - Test every change before considering it complete. Run the relevant package tests, and run the full test suite when the change can affect other packages. Report any tests that could not be run.
 
