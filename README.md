@@ -110,6 +110,7 @@ and releases independently (see [Releases](#releases)).
 | Module | Purpose |
 |---|---|
 | [`otel`](otel/README.md) | OpenTelemetry singleton: one client owns tracer/meter providers and the OTLP/HTTP exporter, plugs into every go-lib observer hook, optional Prometheus scrape endpoint. |
+| [`monitoring`](monitoring/README.md) | Define dashboards, threshold alerts and rolling success targets. Preview or publish Grafana resources and manage individual alert rules. |
 | [`common`](common/README.md) | Shared contracts, notably `common.Observer` — the dependency-free observability interface packages accept, so cores import no OpenTelemetry. |
 | [`log`](log/README.md) | Scoped structured logging used across go-lib (`AGENT_*`, `OTEL_*`, …), plain or JSON. |
 
