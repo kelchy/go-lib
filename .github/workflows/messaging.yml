@@ -1,0 +1,47 @@
+name: go-publish-messaging
+on:
+  pull_request:
+    # Triggers the workflow only when code is MERGED to the messaging/* branch
+    branches:
+      - messaging/*     # Target branch of the PR
+    types:
+      - closed   # Triggers when PR is closed (merged or abandoned) "if" below handles cases on "abandoned"
+    paths:
+      - messaging/go.mod
+jobs:
+  go-publish:
+    name: go-publish-messaging
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v3
+      with:
+        fetch-depth: 2
+    - name: Get version
+      run: |
+        VERSION=$(sed -n '1s|^//v||p' messaging/go.mod)
+        if [ -z "$VERSION" ]; then
+          echo "Unable to read a version from messaging/go.mod. Expected its first line to be //v<version>."
+          exit 1
+        fi
+        # Save it to the environment file
+        echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+    - name: Version update or file change detected
+      uses: actions/setup-go@v3
+      with:
+        go-version: '^1.27.0'
+        cache: true
+        cache-dependency-path: messaging/go.mod
+
+    - name: Test
+      run: make test-messaging
+
+    - name: Create a GitHub release
+      run: |
+        gh release create "messaging/v${VERSION}" --title "Release messaging/v${VERSION}" --notes "Release: messaging/v${VERSION}"
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

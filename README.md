@@ -102,6 +102,7 @@ and releases independently (see [Releases](#releases)).
 | [`rmq/publisher`](rmq/publisher/README.md) | RabbitMQ publisher, simpler and safer than the raw client. |
 | [`rmq/consumer`](rmq/consumer/README.md) | RabbitMQ consumer with the same shape as the publisher. |
 | [`cache`](cache/README.md) | Generic cache in front of a slow or unreliable source: Fallback, TTL and Periodic modes, singleflight, bounded load timeout, in-memory by default, optional Redis-backed store (`cache/redisstore`) that keeps Redis out of in-memory users' builds. |
+| [`messaging`](messaging/README.md) | Consent, opt-out acknowledgements, quiet hours, reply context and single-message approval checks; no transport dependencies. |
 | [`schedule`](schedule/README.md) | Occurrence calculation from explicit instants: one-off and interval schedules, daylight-saving safe. |
 | [`auth`](auth/README.md) | Identity primitives: Google ID-token verification, AWS ALB JWT signing/validation, audience-bound session tokens. The app owns authorization and sessions. |
 

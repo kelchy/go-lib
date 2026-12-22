@@ -1,0 +1,16 @@
+name: messaging-ci
+on:
+  pull_request:
+    paths: ['messaging/**', '.github/workflows/messaging*.yml']
+  push:
+    branches: [main]
+    paths: ['messaging/**', '.github/workflows/messaging*.yml']
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+      - uses: actions/setup-go@v3
+        with:
+          go-version: '^1.27.0'
+      - run: make test-messaging
