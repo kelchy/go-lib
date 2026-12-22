@@ -224,3 +224,35 @@ e = voice.Bridge(ctx, media, session, voice.MuLawFormat())
   `Metadata["idempotency_key"]` if the app sets it, else
   `Message.ID`, else a new random key — so a gateway that honours
   it never delivers one send twice. See `text/example`.
+
+### Grouping quick inbound texts
+
+```go
+channel, err := text.NewBurstChannel(ctx, gatewayChannel, text.BurstConfig{
+    QuietPeriod: time.Second,
+})
+// Check err, then pass channel to text.Route or text.Bridge.
+```
+
+The caller cancels `ctx` when done. The underlying channel must unblock reads
+on cancellation. This opt-in wrapper adds no sessions or per-sender handlers.
+Each nonblank text restarts its key's quiet period; blank keys/texts are ignored.
+Keys default to `Metadata["sender"]`; set `Key` to match a custom Route key.
+No numeric-sender filtering is applied. Nonempty message IDs are deduplicated
+across all keys: after 5000 remembered IDs, the oldest 2500 are evicted when
+another ID arrives. Empty IDs are never deduplicated; memory is process-local.
+
+`EventTime` extracts event timestamps; absent/zero timestamps use `Now`
+(default `time.Now`). Groups sort stably by timestamp and join original text
+with newlines. The latest event-time message supplies ID and a copied metadata
+map, with arrival order breaking ties. No constituent-event list or reply
+permission is synthesized. Writes pass through unchanged, including errors.
+`AfterFunc` permits deterministic scheduling in tests; it must schedule callbacks
+asynchronously and return a cancellation function.
+
+EOF immediately flushes pending groups in lexical key order, then returns EOF
+after queued turns drain. Other read errors discard undelivered groups and are
+returned unchanged. Lifecycle cancellation discards undelivered groups and
+returns its context error; already-dispatched turns are owned by Route/Bridge.
+Cancelling one ReadMessage call only cancels that wait. A busy sender's timer
+does not delay another sender; queued output and pending text have no size bound.
