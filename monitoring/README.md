@@ -8,8 +8,19 @@ Both packages use only the standard library.
 ## Install
 
 After the first module release, run `go get github.com/kelchy/go-lib/monitoring`.
-In a checkout, run the [success ratio example](grafana/render_test.go) from
-the repository root with `cd monitoring && go test -v ./grafana -run '^ExampleRender$'`.
+
+## Run the checkout example
+
+From the repository root, run the [checkout example](example/main.go).
+
+```sh
+cd monitoring
+go run ./example
+```
+
+It prints the Grafana request bodies for a checkout success chart and a paused
+warning. The warning compares the last five minutes of checkouts against a
+99% success target, with a two-minute delay. The example runs offline.
 
 ## Preview a dashboard
 
@@ -134,7 +145,7 @@ another process can still edit a rule between the final read and the write.
 Use `monitoring.SLO` to select successful and eligible counters, a rolling
 window and a target fraction such as `0.99` for 99%. `grafana.SuccessRatio`
 builds the PromQL. `SLO.Alert` creates a below-target alert with the pending
-duration you choose. The [example](grafana/render_test.go) uses a five-minute
+duration you choose. The [example](example/main.go) uses a five-minute
 window and a two-minute delay.
 
 Zero or absent traffic yields no data. With traffic, a missing successful
