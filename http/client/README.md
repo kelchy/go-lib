@@ -6,6 +6,43 @@
 	fmt.Println("SAMPLE HTML FIRST 64 CHARS", html[:64])
 ```
 
+## Maximum response size (opt-in)
+
+`SetMaxResponseSize(bytes int64)` is available on `Client` and
+`RateLimitedClient`. Unset, zero, and negative values mean unlimited.
+Positive limits count body bytes read after transparent decompression for
+both JSON and HTML, including trailing data after the first JSON value.
+Exactly at the limit succeeds; larger bodies return `ErrResponseTooLarge`
+with no partial JSON or HTML. Status and headers remain in `Res.Response`.
+At most the limit plus one body bytes are read. The exported `Res.JSONparse`
+and `Res.HTMLparse` methods remain unlimited.
+
+```go
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+
+	"github.com/kelchy/go-lib/http/client"
+)
+
+func main() {
+	c, err := client.New()
+	if err != nil {
+		log.Fatal(err)
+	}
+	c.SetMaxResponseSize(1 << 20) // 1 MiB
+	r := c.Get(context.Background(), "https://example.com/data.json", nil, nil)
+	if errors.Is(r.Error, client.ErrResponseTooLarge) {
+		log.Print("response exceeds 1 MiB")
+	} else if r.Error != nil {
+		log.Print(r.Error)
+	}
+}
+```
+
 ## Observability (opt-in)
 
 `SetObserver` plugs in a `common.Observer` — the otel module's singleton

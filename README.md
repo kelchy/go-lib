@@ -86,7 +86,7 @@ and releases independently (see [Releases](#releases)).
 
 | Module | Purpose |
 |---|---|
-| [`agent`](agent/README.md) | Agent harness: model/tool run loop, sessions and memory, approval policy, hooks, history compaction, structured output, subagents. Provider connectors are opt-in packages inside the module: `agent/anthropic`, `agent/openai`, `agent/gemini`, `agent/grok` (text), `agent/openai/voice`, `agent/grok/voice`, `agent/gemini/voice` (realtime speech), `agent/voice` and `agent/text` (generic session/channel layers with stdin and REST channels, per-sender routing), `agent/mcp` (MCP tools as agent tools), `agent/convex` (shared session memory in Convex), `agent/fallback` (optional backup model when the primary fails, per model call). |
+| [`agent`](agent/README.md) | Agent harness: model/tool run loop, sessions and memory, approval policy, hooks, history compaction, structured output, subagents. Provider connectors are opt-in packages inside the module: `agent/anthropic`, `agent/openai`, `agent/gemini`, `agent/grok` (text), `agent/openai/voice`, `agent/grok/voice`, `agent/gemini/voice` (realtime speech), `agent/voice` and `agent/text` (generic session/channel layers with stdin and REST channels, per-sender routing, REST setup options for opt-in quiet-period grouping and bounded message-ID deduplication), `agent/mcp` (MCP tools as agent tools), `agent/convex` (shared session memory in Convex), `agent/fallback` (optional backup model when the primary fails, per model call). |
 | [`mcp/client`](mcp/client/README.md) | Model Context Protocol client over Streamable HTTP or a stdio subprocess: call tools, read resources and prompts. |
 | [`mcp/server`](mcp/server/README.md) | MCP server: register tools, prompts and resources; serve over stdio or mount on an existing router. |
 
@@ -94,8 +94,8 @@ and releases independently (see [Releases](#releases)).
 
 | Module | Purpose |
 |---|---|
-| [`http/server`](http/server/README.md) | HTTP router/server with middleware, CORS, static files, h2c, graceful shutdown with draining, connection timeouts, opt-in observability. |
-| [`http/client`](http/client/README.md) | HTTP client with rate limiting and opt-in observability (client spans, duration histogram, trace propagation). |
+| [`http/server`](http/server/README.md) | HTTP router/server with middleware, CORS, static files, h2c, graceful shutdown with draining, connection timeouts, opt-in observability, spoof-proof client IP (RemoteAddr by default, opt-in trusted-proxy X-Forwarded-For). |
+| [`http/client`](http/client/README.md) | HTTP client with rate limiting, optional response size limits, and opt-in observability (client spans, duration histogram, trace propagation). |
 | [`mongo`](mongo/README.md) | MongoDB wrapper with driver-free index and atomic claim options — callers need not import the Mongo driver to build arguments. |
 | [`redis`](redis/README.md) | Redis client: get/set with TTL, keys, distributed lock/unlock, TLS client certificates. |
 | [`convex`](convex/README.md) | Convex HTTP API client: call deployed query/mutation/action functions, with optional pub/sub for session-owner messages and opt-in per-call observability through `common.Observer` (client span + `convex.call.duration` histogram, no args or secrets recorded). |
