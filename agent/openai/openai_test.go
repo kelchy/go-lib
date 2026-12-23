@@ -43,6 +43,7 @@ func TestComplete(t *testing.T) {
 		WithBaseURL(server.URL),
 		WithMaxTokens(123),
 		WithTemperature(0.5),
+		WithReasoningEffort(" none "),
 		WithHTTPClient(server.Client()),
 		WithLogger("erroronly"),
 	)
@@ -89,7 +90,7 @@ func TestComplete(t *testing.T) {
 		t.Fatalf("resp = %+v", resp)
 	}
 	if gotBody["model"] != "test-model" || gotBody["max_completion_tokens"] != float64(123) ||
-		gotBody["temperature"] != 0.5 {
+		gotBody["temperature"] != 0.5 || gotBody["reasoning_effort"] != "none" {
 		t.Fatalf("body = %v", gotBody)
 	}
 	messages, _ := gotBody["messages"].([]interface{})
@@ -129,14 +130,19 @@ func TestComplete(t *testing.T) {
 }
 
 func TestCompleteNoChoices(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	var gotBody map[string]interface{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &gotBody)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":"chatcmpl-2","object":"chat.completion","created":1,` +
 			`"model":"test-model","choices":[],` +
 			`"usage":{"prompt_tokens":3,"completion_tokens":0,"total_tokens":3}}`))
 	}))
 	defer server.Close()
-	client, err := New("sk-test", "test-model", WithBaseURL(server.URL), WithLogger("erroronly"))
+	// An empty reasoning effort leaves the field unset.
+	client, err := New("sk-test", "test-model", WithBaseURL(server.URL),
+		WithReasoningEffort(""), WithLogger("erroronly"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,6 +151,9 @@ func TestCompleteNoChoices(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, ok := gotBody["reasoning_effort"]; ok {
+		t.Fatalf("reasoning_effort sent by default: %v", gotBody)
 	}
 	if resp.Message.Content != "" || resp.StopReason != "" || resp.Usage.InputTokens != 3 {
 		t.Fatalf("resp = %+v", resp)

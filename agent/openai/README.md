@@ -37,8 +37,14 @@ harness, e := agent.New(model,
 result, e := harness.RunSession(ctx, sessionID, input)
 ```
 - Options: `WithMaxTokens` (default 4096, sent as
-  `max_completion_tokens`), `WithTemperature`, `WithBaseURL`
-  (proxies/gateways), `WithHTTPClient`, `WithLogger`.
+  `max_completion_tokens`), `WithTemperature`,
+  `WithReasoningEffort` (unset by default; supported values are
+  model-specific, e.g. `"none"`, `"low"`, `"medium"`), `WithBaseURL`
+  (proxies/gateways), `WithHTTPClient`, `WithLogger`. Some reasoning
+  models refuse function tools on Chat Completions unless
+  `reasoning_effort` is `"none"` — set
+  `openai.WithReasoningEffort("none")` to use such a model with tools
+  through this connector.
 - `CompleteStream(ctx, req, onDelta)` delivers text deltas as they
   arrive for transports that speak incrementally (voice), and still
   returns the full `agent.Response` with usage.
