@@ -110,6 +110,11 @@ func (c *RateLimitedClient) SetJSON(enabled bool) {
 	c.Client.SetJSON(enabled)
 }
 
+// SetMaxResponseSize limits response bytes; see Client.SetMaxResponseSize.
+func (c *RateLimitedClient) SetMaxResponseSize(bytes int64) {
+	c.Client.SetMaxResponseSize(bytes)
+}
+
 // SetObserver plugs in observability; see Client.SetObserver.
 func (c *RateLimitedClient) SetObserver(observer common.Observer) {
 	c.Client.SetObserver(observer)

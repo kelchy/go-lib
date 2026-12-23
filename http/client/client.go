@@ -23,6 +23,7 @@ type Client struct {
 	log	log.Log
 	JSON	bool
 	observer common.Observer
+	maxResponseSize int64
 }
 
 // New - creates an returns http client
@@ -91,6 +92,12 @@ func (c *Client) SetJSON(enabled bool) {
 	c.JSON = enabled
 }
 
+// SetMaxResponseSize limits response body bytes read after decompression.
+// Zero (the default) and negative values disable the limit.
+func (c *Client) SetMaxResponseSize(bytes int64) {
+	c.maxResponseSize = bytes
+}
+
 // Get - http call using get method, timeout in milli
 func (c Client) Get(ctx context.Context, url string, data []byte, hdr map[string]string) Res {
 	return c.req(ctx, "GET", url, data, hdr)
@@ -156,7 +163,9 @@ func (c Client) req(ctx context.Context, method string, url string, data []byte,
 	}
 	status = resp.StatusCode
 	res.Response = *resp
-	if c.JSON {
+	if c.maxResponseSize > 0 {
+		res.parseLimited(c.maxResponseSize, c.JSON)
+	} else if c.JSON {
 		res.JSONparse()
 	} else {
 		res.HTMLparse()
