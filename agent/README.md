@@ -228,16 +228,22 @@ e = voice.Bridge(ctx, media, session, voice.MuLawFormat())
 ### Grouping quick inbound texts
 
 ```go
-channel, err := text.NewBurstChannel(ctx, gatewayChannel, text.BurstConfig{
-    QuietPeriod: time.Second,
-})
-// Check err, then pass channel to text.Route or text.Bridge.
+channel, err := text.NewRESTChannel("", "", text.WithQuietPeriod(time.Second))
+// Check err, mount channel.WebhookHandler(), then pass channel to Route or Bridge.
 ```
 
-The caller cancels `ctx` when done. The underlying channel must unblock reads
-on cancellation. This opt-in wrapper adds no sessions or per-sender handlers.
-Each nonblank text restarts its key's quiet period; blank keys/texts are ignored.
-Keys default to `Metadata["sender"]`; set `Key` to match a custom Route key.
+Set the quiet period once at setup. Unset or zero preserves immediate delivery,
+including commands; negative durations are rejected. Enabled grouping treats
+commands as ordinary text. Construction starts no background work. The first
+`ReadMessage` context owns the grouping reader and timers; cancel it when done.
+Each channel has independent state. Later read contexts only cancel their wait.
+
+Custom channels can use `NewBurstChannel(ctx, channel, BurstConfig{QuietPeriod:
+time.Second})`; the underlying channel must unblock reads on cancellation.
+Wrapping an already grouped channel returns it unchanged, avoiding double grouping.
+This adds no sessions or per-sender handlers. Each nonblank text restarts its
+key's quiet period; blank keys/texts are ignored. Keys default to
+`Metadata["sender"]`; custom wrappers can set `Key` to match a custom Route key.
 No numeric-sender filtering is applied. Nonempty message IDs are deduplicated
 across all keys: after 5000 remembered IDs, the oldest 2500 are evicted when
 another ID arrives. Empty IDs are never deduplicated; memory is process-local.
@@ -254,5 +260,5 @@ EOF immediately flushes pending groups in lexical key order, then returns EOF
 after queued turns drain. Other read errors discard undelivered groups and are
 returned unchanged. Lifecycle cancellation discards undelivered groups and
 returns its context error; already-dispatched turns are owned by Route/Bridge.
-Cancelling one ReadMessage call only cancels that wait. A busy sender's timer
+With a custom wrapper, cancelling a ReadMessage context only cancels that wait. A busy sender's timer
 does not delay another sender; queued output and pending text have no size bound.

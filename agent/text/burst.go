@@ -53,6 +53,19 @@ func NewBurstChannel(ctx context.Context, channel Channel, cfg BurstConfig) (Cha
 	if ctx == nil || channel == nil || cfg.QuietPeriod <= 0 {
 		return nil, errors.New("text burst requires context, channel and positive QuietPeriod")
 	}
+	// Do not introduce a second grouping delay on an enabled channel.
+	switch c := channel.(type) {
+	case *burstChannel:
+		return c, nil
+	case *RESTChannel:
+		if c.burstConfig.QuietPeriod > 0 {
+			return c, nil
+		}
+	}
+	return newBurstChannel(ctx, channel, cfg), nil
+}
+
+func newBurstChannel(ctx context.Context, channel Channel, cfg BurstConfig) *burstChannel {
 	if cfg.Key == nil {
 		cfg.Key = func(m Message) string { return m.Metadata["sender"] }
 	}
@@ -67,7 +80,7 @@ func NewBurstChannel(ctx context.Context, channel Channel, cfg BurstConfig) (Cha
 	}
 	b := &burstChannel{Channel: channel, ctx: ctx, cfg: cfg, pending: map[string]*burstGroup{}, seen: map[string]bool{}, changed: make(chan struct{})}
 	go b.run()
-	return b, nil
+	return b
 }
 func (b *burstChannel) signal() { close(b.changed); b.changed = make(chan struct{}) }
 func (b *burstChannel) run() {
