@@ -83,14 +83,15 @@ const (
 //	POST {baseURL}{sendPath}   {"to":"...","text":"...","metadata":{...}}
 //	POST (webhook, inbound)    {"id":"...","from":"...","text":"...","metadata":{...}}
 type restChannel struct {
-	baseURL  string
-	apiKey   string
-	sendPath string
-	authHdr  string
-	to       string
-	client   *http.Client
-	observer common.Observer
-	inbox    chan Message
+	baseURL     string
+	apiKey      string
+	sendPath    string
+	authHdr     string
+	to          string
+	client      *http.Client
+	observer    common.Observer
+	inbox       chan Message
+	burstConfig BurstConfig
 }
 
 // RESTOption configures NewRESTChannel.
@@ -121,6 +122,13 @@ func WithHTTPClient(client *http.Client) RESTOption {
 	return func(c *restChannel) { c.client = client }
 }
 
+// WithQuietPeriod groups inbound texts per sender after d of silence. Zero
+// preserves immediate delivery, including commands. Negative values are invalid.
+// The first ReadMessage context owns the reader and timers; cancel it when done.
+func WithQuietPeriod(d time.Duration) RESTOption {
+	return func(c *restChannel) { c.burstConfig.QuietPeriod = d }
+}
+
 // NewRESTChannel builds a REST gateway channel. Empty baseURL/apiKey
 // fall back to TEXT_GATEWAY_URL / TEXT_GATEWAY_API_KEY. Mount
 // WebhookHandler on the project's HTTP server for inbound messages.
@@ -145,6 +153,9 @@ func NewRESTChannel(baseURL, apiKey string, opts ...RESTOption) (*RESTChannel, e
 	for _, opt := range opts {
 		opt(c)
 	}
+	if c.burstConfig.QuietPeriod < 0 {
+		return nil, errors.New("text quiet period must not be negative")
+	}
 	return &RESTChannel{restChannel: c}, nil
 }
 
@@ -152,6 +163,19 @@ func NewRESTChannel(baseURL, apiKey string, opts ...RESTOption) (*RESTChannel, e
 // a Channel plus its inbound WebhookHandler.
 type RESTChannel struct {
 	*restChannel
+	once   sync.Once
+	reader Channel
+}
+
+// ReadMessage returns inbound messages, grouped when WithQuietPeriod is set.
+// Construction alone starts no background work. Cancel the first read context
+// to release grouping resources; subsequent contexts only cancel their wait.
+func (c *RESTChannel) ReadMessage(ctx context.Context) (Message, error) {
+	if c.burstConfig.QuietPeriod == 0 {
+		return c.restChannel.ReadMessage(ctx)
+	}
+	c.once.Do(func() { c.reader = newBurstChannel(ctx, c.restChannel, c.burstConfig) })
+	return c.reader.ReadMessage(ctx)
 }
 
 type restOutbound struct {
