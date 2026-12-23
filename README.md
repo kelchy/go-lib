@@ -95,7 +95,7 @@ and releases independently (see [Releases](#releases)).
 | Module | Purpose |
 |---|---|
 | [`http/server`](http/server/README.md) | HTTP router/server with middleware, CORS, static files, h2c, graceful shutdown with draining, connection timeouts, opt-in observability, spoof-proof client IP (RemoteAddr by default, opt-in trusted-proxy X-Forwarded-For). |
-| [`http/client`](http/client/README.md) | HTTP client with rate limiting and opt-in observability (client spans, duration histogram, trace propagation). |
+| [`http/client`](http/client/README.md) | HTTP client with rate limiting, optional response size limits, and opt-in observability (client spans, duration histogram, trace propagation). |
 | [`mongo`](mongo/README.md) | MongoDB wrapper with driver-free index and atomic claim options — callers need not import the Mongo driver to build arguments. |
 | [`redis`](redis/README.md) | Redis client: get/set with TTL, keys, distributed lock/unlock, TLS client certificates. |
 | [`convex`](convex/README.md) | Convex HTTP API client: call deployed query/mutation/action functions, with optional pub/sub for session-owner messages and opt-in per-call observability through `common.Observer` (client span + `convex.call.duration` histogram, no args or secrets recorded). |
