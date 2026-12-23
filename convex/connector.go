@@ -28,6 +28,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kelchy/go-lib/common"
 	"github.com/kelchy/go-lib/log"
 )
 
@@ -51,6 +52,7 @@ type Client struct {
 	mutationSem chan struct{}
 
 	mu       sync.RWMutex
+	observer common.Observer
 	auth     string
 	admin    string
 	adminKey string
@@ -60,6 +62,7 @@ type Client struct {
 }
 
 type config struct {
+	observer   common.Observer
 	auth       string
 	adminKey   string
 	actingAs   map[string]interface{}
@@ -142,7 +145,7 @@ func NewWithOptions(ctx context.Context, uri string, opts ...Option) (*Client, e
 	}
 	key := strings.Join([]string{
 		normalised, cfg.auth, admin, cfg.timeout.String(),
-		fmt.Sprintf("%p", cfg.httpClient),
+		fmt.Sprintf("%p", cfg.httpClient), observerKey(cfg.observer),
 	}, "\x00")
 
 	clientsMu.Lock()
@@ -168,6 +171,7 @@ func NewWithOptions(ctx context.Context, uri string, opts ...Option) (*Client, e
 		log:         l,
 		key:         key,
 		mutationSem: make(chan struct{}, 1),
+		observer:    cfg.observer,
 		auth:        cfg.auth,
 		admin:       admin,
 		adminKey:    cfg.adminKey,
@@ -357,6 +361,7 @@ func (client *Client) do(ctx context.Context, scope, endpoint string, payload []
 	if auth := client.authorization(); auth != "" {
 		req.Header.Set("Authorization", auth)
 	}
+	client.inject(ctx, req.Header)
 	resp, err := client.httpClient.Do(req)
 	if err != nil {
 		client.log.Error(scope, err)
@@ -379,20 +384,32 @@ type functionResponse struct {
 	LogLines     []string        `json:"logLines"`
 }
 
-// call runs one function. argsInArray distinguishes /api/query|mutation|action
-// (args is a one-element array) from /api/function (args is the object).
+// call runs one function under a client span (see WithObserver).
+// argsInArray distinguishes /api/query|mutation|action (args is a
+// one-element array) from /api/function (args is the object).
 func (client *Client) call(ctx context.Context, scope, endpoint, componentPath, path string, args Args, argsInArray bool) (interface{}, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	kind := callKind(scope)
+	ctx, span := client.startCallSpan(ctx, kind, componentPath, path)
+	started := time.Now()
+	value, outcome, err := client.doCall(ctx, scope, endpoint, componentPath, path, args, argsInArray)
+	client.finishCallSpan(ctx, span, kind, outcome, started, err)
+	return value, err
+}
+
+// doCall performs one function call and classifies its outcome for the
+// span: ok, or closed, invalid, transport, http, protocol or function.
+func (client *Client) doCall(ctx context.Context, scope, endpoint, componentPath, path string, args Args, argsInArray bool) (interface{}, string, error) {
 	if client.isClosed() {
 		client.log.Error(scope, ErrClosed)
-		return nil, ErrClosed
+		return nil, "closed", ErrClosed
 	}
 	if strings.TrimSpace(path) == "" {
 		err := errors.New("convex function path must not be empty")
 		client.log.Error(scope, err)
-		return nil, err
+		return nil, "invalid", err
 	}
 	if args == nil {
 		args = Args{}
@@ -400,7 +417,7 @@ func (client *Client) call(ctx context.Context, scope, endpoint, componentPath, 
 	encoded, err := encodeValue(args)
 	if err != nil {
 		client.log.Error(scope, err)
-		return nil, err
+		return nil, "invalid", err
 	}
 	request := map[string]interface{}{
 		"path":   path,
@@ -418,7 +435,7 @@ func (client *Client) call(ctx context.Context, scope, endpoint, componentPath, 
 
 	body, status, err := client.do(ctx, scope, endpoint, payload)
 	if err != nil {
-		return nil, err
+		return nil, "transport", err
 	}
 
 	var resp functionResponse
@@ -433,37 +450,37 @@ func (client *Client) call(ctx context.Context, scope, endpoint, componentPath, 
 			err.Message = http.StatusText(status)
 		}
 		client.log.Error(scope, err)
-		return nil, err
+		return nil, "http", err
 	}
 	if parseErr != nil {
 		client.log.Error(scope, parseErr)
-		return nil, parseErr
+		return nil, "protocol", parseErr
 	}
 	switch resp.Status {
 	case "success":
 		value, err := decodeRaw(resp.Value)
 		if err != nil {
 			client.log.Error(scope, err)
-			return nil, err
+			return nil, "protocol", err
 		}
-		return value, nil
+		return value, "ok", nil
 	case "error":
 		fnErr := &Error{Message: resp.ErrorMessage, StatusCode: status}
 		if len(resp.ErrorData) > 0 {
 			data, err := decodeRaw(resp.ErrorData)
 			if err != nil {
 				client.log.Error(scope, err)
-				return nil, err
+				return nil, "protocol", err
 			}
 			fnErr.Data = data
 		}
 		// An application error from the function is an expected outcome,
 		// returned but not error-logged, like mongo.ErrNoDocuments.
-		return nil, fnErr
+		return nil, "function", fnErr
 	default:
 		err := fmt.Errorf("invalid convex response: %s", strings.TrimSpace(string(body)))
 		client.log.Error(scope, err)
-		return nil, err
+		return nil, "protocol", err
 	}
 }
 
