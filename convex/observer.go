@@ -23,8 +23,13 @@ import (
 //
 // Span attributes are the function path (code, not data), the component
 // path when set, server.address (host only) and convex.result: "ok", or
-// the error kind (closed, invalid, transport, http, protocol or
-// function), also recorded as error.type with the error on the span.
+// the error kind (closed, invalid, transport, http, protocol, function
+// or canceled), also recorded as error.type with the error on the span.
+// A mutation span starts before the serialisation queue, so its duration
+// includes the wait and a caller cancelled while queued is recorded as
+// "canceled". Application errors thrown by a function count as failures
+// with result "function", so dashboards can filter them out by that
+// attribute.
 // Args, results, the auth token or admin key and actingAs are never
 // recorded. If the observer also implements
 // Inject(context.Context, http.Header), trace context is propagated to
@@ -35,7 +40,10 @@ func WithObserver(observer common.Observer) Option {
 
 // SetObserver sets the observer for subsequent calls, replacing any
 // WithObserver option. Nil disables observability. It affects every
-// holder of this shared singleton.
+// holder of this shared singleton, and the singleton cache key still
+// names the observer passed at construction: a later NewWithOptions
+// with that original observer returns this same client, now reporting
+// to the observer set here.
 func (client *Client) SetObserver(observer common.Observer) {
 	client.mu.Lock()
 	client.observer = observer

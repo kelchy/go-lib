@@ -2,6 +2,7 @@ package convex
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -258,6 +259,59 @@ func TestObserverErrorOutcomes(t *testing.T) {
 	}
 	if got := observer.lastSpan(t).attrs["convex.result"]; got != "closed" {
 		t.Fatalf("closed outcome = %v", got)
+	}
+}
+
+func TestObserverQueuedMutationCanceled(t *testing.T) {
+	ts := newTestServer(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	ts.mu.Lock()
+	ts.handler = func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+		close(entered)
+		<-release
+		_, _ = w.Write([]byte(`{"status":"success","value":{"ok":true}}`))
+	}
+	ts.mu.Unlock()
+	observer := &recordingObserver{}
+	client, err := NewWithOptions(context.Background(), ts.URL, WithObserver(observer))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first := make(chan error, 1)
+	go func() {
+		_, err := client.Mutation(context.Background(), "messages:send", nil)
+		first <- err
+	}()
+	<-entered // first mutation holds the queue inside the handler
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := client.Mutation(ctx, "messages:send", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("queued mutation err = %v, want context.Canceled", err)
+	}
+	span := observer.lastSpan(t)
+	if span.name != "convex.mutation" || span.attrs["convex.result"] != "canceled" ||
+		span.attrs["error.type"] != "canceled" || !errors.Is(span.err, context.Canceled) ||
+		span.status != common.SpanStatusFailure || !span.ended {
+		t.Fatalf("canceled span = %+v attrs=%v", span, span.attrs)
+	}
+	h := observer.histograms[len(observer.histograms)-1]
+	if h.name != "convex.call.duration" || h.attrs["convex.kind"] != "mutation" ||
+		h.attrs["convex.result"] != "canceled" {
+		t.Fatalf("canceled histogram = %+v", h)
+	}
+
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if len(observer.spans) != 2 || len(observer.histograms) != 2 {
+		t.Fatalf("spans=%d histograms=%d, want 2 each", len(observer.spans), len(observer.histograms))
+	}
+	if got := observer.spans[0].attrs["convex.result"]; got != "ok" {
+		t.Fatalf("first mutation result = %v, want ok", got)
 	}
 }
 

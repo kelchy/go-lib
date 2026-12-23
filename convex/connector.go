@@ -393,7 +393,13 @@ func (client *Client) call(ctx context.Context, scope, endpoint, componentPath, 
 	}
 	kind := callKind(scope)
 	ctx, span := client.startCallSpan(ctx, kind, componentPath, path)
-	started := time.Now()
+	return client.callSpan(ctx, span, kind, time.Now(), scope, endpoint, componentPath, path, args, argsInArray)
+}
+
+// callSpan runs one function call under a span the caller already
+// started (Mutation starts its span before the queue wait) and records
+// the outcome on it.
+func (client *Client) callSpan(ctx context.Context, span common.Span, kind string, started time.Time, scope, endpoint, componentPath, path string, args Args, argsInArray bool) (interface{}, error) {
 	value, outcome, err := client.doCall(ctx, scope, endpoint, componentPath, path, args, argsInArray)
 	client.finishCallSpan(ctx, span, kind, outcome, started, err)
 	return value, err
