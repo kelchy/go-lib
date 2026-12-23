@@ -52,7 +52,7 @@ line and the harness code is identical either way:
 // either
 model, e := anthropic.New("", "claude-sonnet-4-5")
 // or
-model, e := openai.New("", "gpt-5")
+model, e := openai.New("", "gpt-5.4-mini")
 // or
 model, e := gemini.New("", "gemini-3.5-flash-lite")
 

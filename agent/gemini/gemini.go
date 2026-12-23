@@ -8,7 +8,7 @@
 // choice, not a harness change:
 //
 //	model, err := anthropic.New("", "claude-sonnet-4-5") // either
-//	model, err := openai.New("", "gpt-5")                // or
+//	model, err := openai.New("", "gpt-5.4-mini")                // or
 //	model, err := gemini.New("", "gemini-3.5-flash-lite")     // or
 //	harness, err := agent.New(model, ...)                // same harness
 //
