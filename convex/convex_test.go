@@ -602,6 +602,7 @@ func TestMutationSerialisation(t *testing.T) {
 	}
 
 	// A queued mutation whose context is cancelled while waiting fails.
+	release2 := make(chan struct{})
 	ts.handler = func(w http.ResponseWriter, r *http.Request, body []byte) {
 		arrived <- "blocker"
 		<-release2
@@ -622,8 +623,6 @@ func TestMutationSerialisation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-
-var release2 = make(chan struct{})
 
 func TestIntoFunctionErrors(t *testing.T) {
 	ts := newTestServer(t)
