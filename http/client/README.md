@@ -6,6 +6,14 @@
 	fmt.Println("SAMPLE HTML FIRST 64 CHARS", html[:64])
 ```
 
+## HTTP/2 transport
+
+`NewHTTP2` and `NewRateLimitedHTTP2` use `*http.Transport` rather than
+`*http2.Transport` starting in v0.4.1. Update any concrete transport type
+assertions. Both constructors still use cleartext HTTP/2 for `http://` and
+`https://` URLs (no TLS handshake), ignore proxy environment variables,
+and do not fall back to HTTP/1.
+
 ## Maximum response size (opt-in)
 
 `SetMaxResponseSize(bytes int64)` is available on `Client` and
