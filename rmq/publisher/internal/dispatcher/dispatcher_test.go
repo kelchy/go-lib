@@ -18,6 +18,8 @@ func TestNewDispatcher(t *testing.T) {
 func TestAddSubscriber(t *testing.T) {
 	d := NewDispatcher()
 	d.AddSubscriber()
+	d.subscribersMux.Lock()
+	defer d.subscribersMux.Unlock()
 	if len(d.subscribers) != 1 {
 		t.Error("Dispatcher subscribers length is not 1")
 	}
@@ -28,6 +30,8 @@ func TestCloseSubscriber(t *testing.T) {
 	_, closeCh := d.AddSubscriber()
 	close(closeCh)
 	time.Sleep(time.Millisecond)
+	d.subscribersMux.Lock()
+	defer d.subscribersMux.Unlock()
 	if len(d.subscribers) != 0 {
 		t.Error("Dispatcher subscribers length is not 0")
 	}

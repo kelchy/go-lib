@@ -1,6 +1,9 @@
 package convex
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // MutationOptions controls Mutation execution.
 type MutationOptions struct {
@@ -17,18 +20,23 @@ func (client *Client) Mutation(ctx context.Context, path string, args Args, opts
 		ctx = context.Background()
 	}
 	skipQueue := len(opts) > 0 && opts[0].SkipQueue
-	if skipQueue {
-		return client.call(ctx, "CONVEX_MUTATION", "/api/mutation", "", path, args, true)
+	// The span starts before the queue wait, so its duration is the
+	// latency the caller sees and a caller cancelled while queued is
+	// recorded (result "canceled") instead of leaving no trace.
+	ctx, span := client.startCallSpan(ctx, "mutation", "", path)
+	started := time.Now()
+	if !skipQueue {
+		select {
+		case client.mutationSem <- struct{}{}:
+		case <-ctx.Done():
+			err := ctx.Err()
+			client.log.Error("CONVEX_MUTATION", err)
+			client.finishCallSpan(ctx, span, "mutation", "canceled", started, err)
+			return nil, err
+		}
+		defer func() { <-client.mutationSem }()
 	}
-	select {
-	case client.mutationSem <- struct{}{}:
-	case <-ctx.Done():
-		err := ctx.Err()
-		client.log.Error("CONVEX_MUTATION", err)
-		return nil, err
-	}
-	defer func() { <-client.mutationSem }()
-	return client.call(ctx, "CONVEX_MUTATION", "/api/mutation", "", path, args, true)
+	return client.callSpan(ctx, span, "mutation", started, "CONVEX_MUTATION", "/api/mutation", "", path, args, true)
 }
 
 // MutationInto executes a mutation function and decodes the result into out.

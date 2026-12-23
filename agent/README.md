@@ -127,6 +127,27 @@ harness, e := agent.New(model,
         agent.WithTools(...),
 )
 ```
+- A backup model is optional: `agent/fallback` wraps a primary and a
+  backup into one `agent.Model`. Each completion goes to the primary; when
+  it fails (an overload, a rate limit, an outage), the same request goes
+  to the backup. It switches per model call, so a run that already ran
+  tools carries on without running them again. A cancelled context never
+  falls back, and when both models fail the error holds both causes.
+  Histories can mix providers: Gemini sends a placeholder thought
+  signature with the first unsigned tool call of a turn — another
+  provider's call, or one stored before signatures were carried — and
+  Anthropic renames repeated tool-call IDs from other providers, with
+  their results.
+```
+primary, e := gemini.New("", "")
+backup, e := anthropic.New("", "")
+model, e := fallback.New(primary, backup,
+        fallback.WithOnFallback(func(e error) { log.Error("MODEL_FALLBACK", e) }),
+)
+harness, e := agent.New(model, agent.WithSystemPrompt("..."))
+```
+  `fallback.WithShouldFallback(func(error) bool)` narrows which errors
+  switch; by default every primary error does.
 - Using several providers is several harnesses in one program — pick
   any subset: the first leads, the rest plug in as subagent tools. See
   `example/providers` for a runnable version
@@ -182,10 +203,24 @@ e = voice.Bridge(ctx, media, session, voice.MuLawFormat())
   voice. The library owns no transport or provider connector: a
   project implements `text.Channel` over its own transport (for
   example a REST client to a messaging gateway) and `text.Bridge`
-  pumps messages between channel and session. Pipeline mode
+  pumps messages between channel and session. For a gateway
+  serving many senders on one channel, `text.Route` keeps one
+  session per sender (keyed by `Metadata["sender"]` by default),
+  connecting it on the sender's first message, with optional idle
+  timeout and session bound; replies carry the inbound metadata,
+  so each reaches its own sender. Pipeline mode
   (`text.NewPipeline(harness)`) runs each inbound message through
   the harness, so any text model works; `text.Config` fields set at
   Connect (instructions, tools, approval, memory, observer)
   override the harness for that session, unset fields keep the
   harness's. Built-in channels: stdin/stdout and a REST gateway
-  (webhook in, POST out). See `text/example`.
+  (webhook in, POST out). `text.WithObserver(obs)` on the REST
+  channel observes each reply send like the http client (client
+  span, `http.client.request.duration`, trace context injected to
+  the gateway); pass the same observer in `text.Config` so the
+  send joins the turn's trace under the session's `invoke_agent`
+  span. Without an observer, sends are unchanged. Every REST send
+  carries an `Idempotency-Key` header —
+  `Metadata["idempotency_key"]` if the app sets it, else
+  `Message.ID`, else a new random key — so a gateway that honours
+  it never delivers one send twice. See `text/example`.

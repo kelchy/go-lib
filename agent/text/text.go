@@ -14,6 +14,9 @@
 //	})
 //	err = text.Bridge(ctx, gatewayChannel, session)
 //
+// A gateway serving many senders on one channel uses Route
+// instead: one session per sender, connected on first message.
+//
 // Logging follows the other modules: uppercase AGENT_TEXT_* scopes
 // through github.com/kelchy/go-lib/log.
 package text
@@ -71,6 +74,13 @@ type Event struct {
 	ToolCall *agent.ToolCall // EventToolCall
 	Usage    *agent.Usage    // EventTurnComplete
 	Err      error           // EventError
+
+	// ctx is the context of the session that produced the event,
+	// carrying its invoke_agent span. Bridge writes replies in it
+	// so an observed channel's send joins the turn's trace.
+	// Sessions outside this package leave it nil and Bridge falls
+	// back to its own context.
+	ctx context.Context
 }
 
 // Session is one live text conversation, mirroring voice.Session.
