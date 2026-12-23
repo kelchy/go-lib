@@ -566,6 +566,7 @@ func TestMutationSerialisation(t *testing.T) {
 	arrived := make(chan string, 4)
 	release := make(chan struct{})
 	var once sync.Once
+	ts.mu.Lock()
 	ts.handler = func(w http.ResponseWriter, r *http.Request, body []byte) {
 		var decoded map[string]interface{}
 		_ = json.Unmarshal(body, &decoded)
@@ -573,6 +574,7 @@ func TestMutationSerialisation(t *testing.T) {
 		once.Do(func() { <-release })
 		_, _ = w.Write([]byte(`{"status":"success","value":null}`))
 	}
+	ts.mu.Unlock()
 
 	done := make(chan error, 2)
 	go func() {
@@ -602,11 +604,14 @@ func TestMutationSerialisation(t *testing.T) {
 	}
 
 	// A queued mutation whose context is cancelled while waiting fails.
+	release2 := make(chan struct{})
+	ts.mu.Lock()
 	ts.handler = func(w http.ResponseWriter, r *http.Request, body []byte) {
 		arrived <- "blocker"
 		<-release2
 		_, _ = w.Write([]byte(`{"status":"success","value":null}`))
 	}
+	ts.mu.Unlock()
 	go func() {
 		_, err := client.Mutation(context.Background(), "blocker:run", nil)
 		done <- err
@@ -622,8 +627,6 @@ func TestMutationSerialisation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-
-var release2 = make(chan struct{})
 
 func TestIntoFunctionErrors(t *testing.T) {
 	ts := newTestServer(t)
