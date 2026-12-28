@@ -53,12 +53,16 @@ type ToolCall struct {
 
 // Message is one conversation turn. Tool results use RoleTool with
 // ToolCallID set to the call they answer; IsError marks a failed tool.
+// ProviderData is opaque, provider-neutral data attached to the turn.
+// Like ToolCall.Signature, the harness never interprets it and memory
+// must round-trip it unchanged. Other providers may ignore it.
 type Message struct {
-	Role       Role       `json:"role"`
-	Content    string     `json:"content,omitempty"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
-	IsError    bool       `json:"is_error,omitempty"`
+	Role         Role       `json:"role"`
+	Content      string     `json:"content,omitempty"`
+	ToolCalls    []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID   string     `json:"tool_call_id,omitempty"`
+	IsError      bool       `json:"is_error,omitempty"`
+	ProviderData []byte     `json:"provider_data,omitempty"`
 }
 
 // ToolSpec describes a tool to the model. Schema is a JSON Schema object.
