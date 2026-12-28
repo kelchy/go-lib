@@ -92,3 +92,45 @@ Mongo, e := mongo.New(uri)
     }
    response, err := mongoClient.Transaction(actions)
 ```
+
+## Optional command telemetry
+
+`NewWithOptions(ctx, uri, mongo.WithObserver(observer))` accepts a
+`common.Observer` at construction. Like `NewContext`, it requires a database
+name in the URI. `New` keeps its legacy behavior and does not require one.
+Nil observers, including typed nil pointers, install no monitor and emit nothing.
+
+```go
+import (
+    "context"
+
+    "github.com/kelchy/go-lib/common"
+    "github.com/kelchy/go-lib/mongo"
+)
+
+func connect(ctx context.Context, uri string, observer common.Observer) (mongo.Client, error) {
+    return mongo.NewWithOptions(ctx, uri, mongo.WithObserver(observer))
+}
+```
+
+Each monitored command (including the constructor's ping and each retry) starts
+one client span `mongo.<command>` under the caller's context, with
+`mongo.command` and `mongo.database`. It ends with `mongo.result`: `ok`, `write`,
+`command`, `canceled`, `timeout` or `network`. Failures add `error.type`, a numeric
+server code when available, otherwise a fixed error kind. Span status is set
+when the observer supports it; no error events or raw errors are recorded.
+Replies with `writeErrors` or `writeConcernError` count as failed writes even
+when the driver reports the command as succeeded. Only the first write error's
+numeric code is used, with `write` as a fallback for a missing or invalid code.
+Reading these codes never modifies the reply or the caller's result or error.
+Unacknowledged writes report successful transmission, not server acceptance.
+
+The histogram `mongo.command.duration` records the driver's command duration in
+seconds, labeled by `mongo.command`, `mongo.result`, and `error.type` on failure.
+Database names are span-only to keep metric cardinality low. Server selection
+and connection checkout failures before a command starts emit no command span;
+streaming replies without a new command emit none either.
+
+Command bodies, filters, replies, document values, collection names, connection
+URIs, credentials and error messages (including `errmsg`, `keyValue` and
+`keyPattern`) are never sent to the observer. The existing logger is unchanged.
