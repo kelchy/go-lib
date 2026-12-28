@@ -145,8 +145,15 @@ func (s *pipelineSession) run() {
 	}
 }
 
-// respond runs one harness turn and emits the reply.
-func (s *pipelineSession) respond(ctx context.Context, input string) {
+// respond runs one harness turn and emits the reply. The turn
+// runs under the session context, so its spans parent to the
+// session's invoke_agent span; cancelling the SendText context
+// still cancels the turn.
+func (s *pipelineSession) respond(sendCtx context.Context, input string) {
+	ctx, cancel := context.WithCancel(s.ctx)
+	stop := context.AfterFunc(sendCtx, cancel)
+	defer stop()
+	defer cancel()
 	if s.cfg.CaptureContent {
 		_, span := s.cfg.observer().Start(ctx, "text_turn",
 			common.StringAttr("gen_ai.input.messages", truncate(input)))
@@ -160,7 +167,7 @@ func (s *pipelineSession) respond(ctx context.Context, input string) {
 		}
 		return
 	}
-	s.emit(Event{Type: EventAgentMessage, Text: result.Text})
+	s.emit(Event{Type: EventAgentMessage, Text: result.Text, ctx: s.ctx})
 	usage := result.Usage
 	s.emit(Event{Type: EventTurnComplete, Usage: &usage})
 }

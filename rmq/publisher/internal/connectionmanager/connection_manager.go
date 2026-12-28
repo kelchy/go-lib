@@ -87,7 +87,7 @@ func (connManager *ConnectionManager) startNotifyClose() {
 		connManager.logger.Error("ERR_RMQ-CONN-MANAGER_START-NOTIFY_CLOSE", fmt.Errorf("attempting to reconnect to amqp server after connection close with error: %v", err.Error()))
 		connManager.reconnectLoop()
 		connManager.logger.Out("OK_RMQ-CONN-MANAGER_START-NOTIFY-CLOSE", "successfully reconnected to amqp server")
-		connManager.dispatcher.Dispatch(err)
+		_ = connManager.dispatcher.Dispatch(err)
 	}
 	if err == nil {
 		connManager.logger.Out("OK_RMQ-CONN-MANAGER", "amqp connection closed gracefully")

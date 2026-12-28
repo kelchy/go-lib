@@ -57,3 +57,41 @@ means no timeout.
 ```
 	rtr.SetTimeouts(server.Timeouts{ReadHeader: 5 * time.Second, Read: 10 * time.Second, Write: 2 * time.Minute, Idle: 60 * time.Second})
 ```
+
+### Observability
+
+Opt-in, like the agent harness: plug the `otel` singleton (or any
+`common.Observer`) in with `SetObserver` and every request emits a server
+span (named by method, with `http.route`, `http.response.status_code` and
+error status on 5xx/panics) plus an `http.server.request.duration`
+histogram in seconds. Incoming `traceparent` headers are continued.
+Headers, query strings and bodies are never recorded, and log-skip paths
+(`/` by default) are not observed. Without an observer nothing is emitted
+and no OpenTelemetry dependency is imported.
+
+```
+	obs, _ := otel.New("") // OTEL_EXPORTER_OTLP_ENDPOINT
+	defer obs.Shutdown(context.Background())
+	rtr.SetObserver(obs)
+```
+
+### Client IP
+
+`server.ClientIP(r)` returns the client IP. By default it is the TCP peer
+address (`RemoteAddr`) only: forwarded headers such as `X-Forwarded-For` and
+`X-Real-IP` are never trusted, so a client cannot spoof its IP, and behind a
+reverse proxy the value is the proxy's IP.
+
+Behind reverse proxies you control, declare them at construction and
+`X-Forwarded-For` is read — but only on requests whose TCP peer is a declared
+proxy, walking the chain right-to-left past trusted hops. A client reaching
+the server directly still cannot spoof: its `X-Forwarded-For` is ignored and
+its peer address is the client IP. Each entry is a CIDR prefix or a single IP;
+an invalid entry is a constructor error. A trusted proxy that sends no
+`X-Forwarded-For` yields an empty client IP (fail-closed).
+
+```
+        rtr, err := server.NewWithOptions(&server.Options{
+                TrustedProxies: []string{"10.0.0.0/8", "127.0.0.1"},
+        })
+```
