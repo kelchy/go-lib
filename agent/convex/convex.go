@@ -504,7 +504,8 @@ func extends(known, messages []agent.Message) bool {
 }
 
 func sameMessage(a, b agent.Message) bool {
-	if a.Role != b.Role || a.Content != b.Content || a.ToolCallID != b.ToolCallID || a.IsError != b.IsError {
+	if a.Role != b.Role || a.Content != b.Content || a.ToolCallID != b.ToolCallID || a.IsError != b.IsError ||
+		!bytes.Equal(a.ProviderData, b.ProviderData) {
 		return false
 	}
 	if len(a.ToolCalls) != len(b.ToolCalls) {
