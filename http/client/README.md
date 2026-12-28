@@ -6,6 +6,14 @@
 	fmt.Println("SAMPLE HTML FIRST 64 CHARS", html[:64])
 ```
 
+## HTTP/2 transport
+
+`NewHTTP2` and `NewRateLimitedHTTP2` use `*http.Transport` rather than
+`*http2.Transport` starting in v0.4.1. Update any concrete transport type
+assertions. Both constructors still use cleartext HTTP/2 for `http://` and
+`https://` URLs (no TLS handshake), ignore proxy environment variables,
+and do not fall back to HTTP/1.
+
 ## Maximum response size (opt-in)
 
 `SetMaxResponseSize(bytes int64)` is available on `Client` and
@@ -58,3 +66,8 @@ Each request then gets a client span named by method (scheme and host
 recorded; headers, query strings, bodies and URL paths never are), an
 `http.client.request.duration` histogram in seconds, and trace context
 propagated downstream so server spans parent to the client span.
+
+Request failures in logs and spans contain only a recognized cause (such as
+cancellation, timeout, DNS or TLS failure), or a fixed fallback message. They
+never retain the original error or its URL text. `Res.Error` still returns the
+original error unchanged, including its type, text and unwrap behavior.

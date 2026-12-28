@@ -90,8 +90,14 @@ Mongo, e := mongo.New(uri)
 			},
         },
     }
-   response, err := mongoClient.Transaction(actions)
+   response, err := mongoClient.Transaction(actions, 10)
 ```
+
+Failed transaction writes log only the operation, collection name and a numeric
+server error code or fixed error kind (`canceled`, `timeout`, `network`, `write`
+or `unknown`). Documents, filters, updates and raw error messages are omitted,
+including from the nested write methods. Returned errors are unchanged. Direct
+write calls outside a transaction retain their existing logging behavior.
 
 ## Optional command telemetry
 
