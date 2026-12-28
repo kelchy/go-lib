@@ -15,7 +15,7 @@ import (
 
 // Smoke test for the harness + OpenAI connector: interactive CLI chat
 // with one tool, over the text layer's stdin channel. Requires
-// OPENAI_API_KEY; the library DefaultModel (gpt-5) is used unless a model
+// OPENAI_API_KEY; the library DefaultModel (gpt-5.4-mini) is used unless a model
 // is named in code.
 func main() {
 	model, err := openai.New("", "")

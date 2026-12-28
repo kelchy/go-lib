@@ -3,8 +3,7 @@ package server
 import (
 	"net/http"
 
-	"github.com/go-chi/chi"
-	"github.com/go-chi/chi/middleware"
+	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/cors"
 	"github.com/kelchy/go-lib/common"
 	"github.com/kelchy/go-lib/log"
@@ -41,9 +40,38 @@ func New(origins []string, headers []string) (*Router, error) {
 	return NewWithCorsOptions(corsOptions)
 }
 
+// Options takes in the options for NewWithOptions
+type Options struct {
+	// Cors configures CORS; nil means the New defaults.
+	Cors *CorsOptions
+	// TrustedProxies declares the reverse proxies in front of this
+	// server, as CIDR prefixes ("10.0.0.0/8") or single IPs
+	// ("127.0.0.1"). Only then is X-Forwarded-For read, and only on
+	// requests whose TCP peer is a trusted proxy; see ClientIP.
+	// Empty (the default) trusts no forwarded header: the client IP
+	// is the TCP peer address (RemoteAddr) only.
+	TrustedProxies []string
+}
+
 // NewWithCorsOptions - constructor function to initialize with cors options
 func NewWithCorsOptions(corsOptions *CorsOptions) (*Router, error) {
+	return NewWithOptions(&Options{Cors: corsOptions})
+}
+
+// NewWithOptions - constructor function to initialize with options
+func NewWithOptions(options *Options) (*Router, error) {
 	var rtr Router
+	if options == nil {
+		options = &Options{}
+	}
+	corsOptions := options.Cors
+	if corsOptions == nil {
+		corsOptions = &CorsOptions{}
+	}
+	clientIP, e := clientIPMiddleware(options.TrustedProxies)
+	if e != nil {
+		return &rtr, e
+	}
 
 	l, e := log.New("")
 	if e != nil {
@@ -77,7 +105,11 @@ func NewWithCorsOptions(corsOptions *CorsOptions) (*Router, error) {
 		AllowCredentials: true,
 		MaxAge:           12 * 60 * 60,
 	}))
-	rtr.Engine.Use(middleware.RealIP)
+	// Client IP: RemoteAddr only by default, X-Forwarded-For only from
+	// declared trusted proxies (see clientIPMiddleware and ClientIP).
+	// chi's old RealIP middleware mutated RemoteAddr from forwarded
+	// headers unconditionally and was spoofable; it is not used.
+	rtr.Engine.Use(clientIP)
 	rtr.Engine.Use(rtr.catchall)
 	return &rtr, nil
 }

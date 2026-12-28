@@ -224,3 +224,41 @@ e = voice.Bridge(ctx, media, session, voice.MuLawFormat())
   `Metadata["idempotency_key"]` if the app sets it, else
   `Message.ID`, else a new random key — so a gateway that honours
   it never delivers one send twice. See `text/example`.
+
+### Grouping quick inbound texts
+
+```go
+channel, err := text.NewRESTChannel("", "", text.WithQuietPeriod(time.Second))
+// Check err, mount channel.WebhookHandler(), then pass channel to Route or Bridge.
+```
+
+Set the quiet period once at setup. Unset or zero preserves immediate delivery,
+including commands; negative durations are rejected. Enabled grouping treats
+commands as ordinary text. Construction starts no background work. The first
+`ReadMessage` context owns the grouping reader and timers; cancel it when done.
+Each channel has independent state. Later read contexts only cancel their wait.
+
+Custom channels can use `NewBurstChannel(ctx, channel, BurstConfig{QuietPeriod:
+time.Second})`; the underlying channel must unblock reads on cancellation.
+Wrapping an already grouped channel returns it unchanged, avoiding double grouping.
+This adds no sessions or per-sender handlers. Each nonblank text restarts its
+key's quiet period; blank keys/texts are ignored. Keys default to
+`Metadata["sender"]`; custom wrappers can set `Key` to match a custom Route key.
+No numeric-sender filtering is applied. Nonempty message IDs are deduplicated
+across all keys: after 5000 remembered IDs, the oldest 2500 are evicted when
+another ID arrives. Empty IDs are never deduplicated; memory is process-local.
+
+`EventTime` extracts event timestamps; absent/zero timestamps use `Now`
+(default `time.Now`). Groups sort stably by timestamp and join original text
+with newlines. The latest event-time message supplies ID and a copied metadata
+map, with arrival order breaking ties. No constituent-event list or reply
+permission is synthesized. Writes pass through unchanged, including errors.
+`AfterFunc` permits deterministic scheduling in tests; it must schedule callbacks
+asynchronously and return a cancellation function.
+
+EOF immediately flushes pending groups in lexical key order, then returns EOF
+after queued turns drain. Other read errors discard undelivered groups and are
+returned unchanged. Lifecycle cancellation discards undelivered groups and
+returns its context error; already-dispatched turns are owned by Route/Bridge.
+With a custom wrapper, cancelling a ReadMessage context only cancels that wait. A busy sender's timer
+does not delay another sender; queued output and pending text have no size bound.
