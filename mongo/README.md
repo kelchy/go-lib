@@ -120,8 +120,12 @@ one client span `mongo.<command>` under the caller's context, with
 server code when available, otherwise a fixed error kind. Span status is set
 when the observer supports it; no error events or raw errors are recorded.
 Replies with `writeErrors` or `writeConcernError` count as failed writes even
-when the driver reports the command as succeeded. Only the first write error's
-numeric code is used, with `write` as a fallback for a missing or invalid code.
+when the driver reports the command as succeeded. Client-level `bulkWrite`
+replies with a positive `nErrors` also count as failed writes: only the first
+failed entry's numeric code in `cursor.firstBatch` is inspected. Other commands'
+cursors are never inspected. The first write error's numeric code is used, with
+`write` as a fallback for a missing or invalid code, or a bulk error outside the
+first batch.
 Reading these codes never modifies the reply or the caller's result or error.
 Unacknowledged writes report successful transmission, not server acceptance.
 

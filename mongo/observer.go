@@ -99,7 +99,7 @@ func newCommandMonitor(observer common.Observer) *commandMonitor {
 			m.mu.Unlock()
 		},
 		Succeeded: func(_ context.Context, e *event.CommandSucceededEvent) {
-			if code := writeErrorCode(e.Reply); code != "" {
+			if code := writeErrorCode(e.CommandName, e.Reply); code != "" {
 				finish(e.CommandFinishedEvent, "write", code)
 				return
 			}
@@ -127,7 +127,23 @@ func newCommandMonitor(observer common.Observer) *commandMonitor {
 
 // Inspect only the numeric code, without decoding, retaining or mutating data.
 // A malformed error entry still counts as a rejected write, with a fixed kind.
-func writeErrorCode(reply bson.Raw) string {
+func writeErrorCode(command string, reply bson.Raw) string {
+	// Only bulkWrite cursors contain write outcomes. Other commands can return
+	// user documents with these same field names and must never be inspected.
+	if command == "bulkWrite" {
+		if count, ok := reply.Lookup("nErrors").AsInt64OK(); ok && count > 0 {
+			batch, _ := reply.Lookup("cursor", "firstBatch").ArrayOK()
+			entries, _ := batch.Values()
+			for _, entry := range entries {
+				if doc, ok := entry.DocumentOK(); ok {
+					if result, ok := doc.Lookup("ok").AsInt64OK(); ok && result == 0 {
+						return numericCode(entry)
+					}
+				}
+			}
+			return "write"
+		}
+	}
 	if entries, ok := reply.Lookup("writeErrors").ArrayOK(); ok {
 		if first, err := entries.IndexErr(0); err == nil {
 			return numericCode(first)

@@ -279,8 +279,109 @@ func TestWriteErrorCode(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := append([]byte(nil), raw...)
-		if got := writeErrorCode(raw); got != tc.want || !reflect.DeepEqual(before, raw) {
+		if got := writeErrorCode("insert", raw); got != tc.want || !reflect.DeepEqual(before, raw) {
 			t.Fatalf("code = %q want %q, reply mutated: %v", got, tc.want, !reflect.DeepEqual(before, raw))
 		}
 	}
+}
+
+func TestObserverClientBulkWrite(t *testing.T) {
+	const secret = "distinctive-bulk-write-secret-245"
+	reply := bson.D{
+		{Key: "ok", Value: 1}, {Key: "nErrors", Value: int32(1)}, {Key: "nInserted", Value: int32(0)},
+		{Key: "cursor", Value: bson.D{
+			{Key: "id", Value: int64(0)}, {Key: "ns", Value: "admin.$cmd.bulkWrite"},
+			{Key: "firstBatch", Value: bson.A{bson.D{
+				{Key: "ok", Value: 0}, {Key: "idx", Value: int32(0)}, {Key: "code", Value: int32(11000)},
+				{Key: "errmsg", Value: secret}, {Key: "keyValue", Value: bson.M{"_id": secret}}, {Key: "keyPattern", Value: bson.M{secret: 1}},
+			}}},
+		}},
+	}
+	o := &recordingObserver{}
+	var results []*mongo.ClientBulkWriteResult
+	var callErrors []error
+	for _, observer := range []common.Observer{nil, o} {
+		opts := observerOptions(WithObserver(observer))
+		mockDeployment(opts, bson.D{{Key: "ok", Value: 1}}, reply)
+		c, err := newClientWithOptions(context.Background(), "mongodb://localhost/test", true, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := c.Connection.BulkWrite(context.Background(), []mongo.ClientBulkWrite{{
+			Database: "test", Collection: "items", Model: mongo.NewClientInsertOneModel().SetDocument(bson.M{"_id": secret}),
+		}})
+		results = append(results, result)
+		callErrors = append(callErrors, err)
+		_ = c.Close(context.Background())
+	}
+	var bulkError mongo.ClientBulkWriteException
+	if !errors.As(callErrors[1], &bulkError) || bulkError.WriteErrors[0].Code != 11000 {
+		t.Fatalf("BulkWrite error = %v, want duplicate key", callErrors[1])
+	}
+	if !reflect.DeepEqual(results[0], results[1]) || !reflect.DeepEqual(callErrors[0], callErrors[1]) {
+		t.Fatal("observer changed BulkWrite result or error")
+	}
+	checkObserved(t, o, 1, "bulkWrite", "write", "11000")
+	assertPrivate(t, o, secret)
+}
+
+func TestObserverBulkWriteReplyScope(t *testing.T) {
+	failed := bson.D{{Key: "ok", Value: 0}, {Key: "code", Value: int32(123)}, {Key: "errmsg", Value: "distinctive-cursor-secret-245"}}
+	for _, tc := range []struct {
+		name, command string
+		count         any
+		batch         bson.A
+		result, code  string
+	}{
+		{"first success then failure", "bulkWrite", int32(1), bson.A{bson.D{{Key: "ok", Value: 1}}, failed}, "write", "123"},
+		{"error outside first batch", "bulkWrite", int32(1), bson.A{}, "write", "write"},
+		{"malformed entry", "bulkWrite", int64(1), bson.A{"not a document", bson.D{}}, "write", "write"},
+		{"missing error code", "bulkWrite", int32(1), bson.A{bson.D{{Key: "ok", Value: 0}}}, "write", "write"},
+		{"zero errors", "bulkWrite", int32(0), bson.A{failed}, "ok", ""},
+		{"invalid count", "bulkWrite", "distinctive-count-secret-245", bson.A{failed}, "ok", ""},
+		{"find user data", "find", int32(1), bson.A{failed}, "ok", ""},
+		{"aggregate user data", "aggregate", int32(1), bson.A{failed}, "ok", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := bson.Marshal(bson.D{
+				{Key: "ok", Value: 1}, {Key: "code", Value: 456}, {Key: "nErrors", Value: tc.count},
+				{Key: "cursor", Value: bson.D{{Key: "firstBatch", Value: tc.batch}}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := append([]byte(nil), raw...)
+			o := &recordingObserver{}
+			m := newCommandMonitor(o)
+			m.Started(context.Background(), &event.CommandStartedEvent{CommandName: tc.command, RequestID: 1})
+			m.Succeeded(context.Background(), &event.CommandSucceededEvent{
+				CommandFinishedEvent: event.CommandFinishedEvent{CommandName: tc.command, RequestID: 1}, Reply: raw,
+			})
+			checkObserved(t, o, 0, tc.command, tc.result, tc.code)
+			if !reflect.DeepEqual(before, raw) || len(m.pending) != 0 {
+				t.Fatal("reply mutated or command retained")
+			}
+			assertPrivate(t, o, "distinctive-cursor-secret-245", "distinctive-count-secret-245")
+		})
+	}
+}
+
+func TestObserverFindErrorShapedDocuments(t *testing.T) {
+	o := &recordingObserver{}
+	opts := observerOptions(WithObserver(o))
+	doc := bson.D{{Key: "ok", Value: 0}, {Key: "code", Value: int32(123)}, {Key: "nErrors", Value: int32(1)}}
+	mockDeployment(opts, bson.D{{Key: "ok", Value: 1}}, bson.D{
+		{Key: "ok", Value: 1}, {Key: "nErrors", Value: int32(1)}, {Key: "code", Value: int32(456)},
+		{Key: "cursor", Value: bson.D{{Key: "id", Value: int64(0)}, {Key: "ns", Value: "test.items"}, {Key: "firstBatch", Value: bson.A{doc}}}},
+	})
+	c, err := newClientWithOptions(context.Background(), "mongodb://localhost/test", true, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close(context.Background()) }()
+	got, err := c.Find(context.Background(), "items", nil, nil)
+	if err != nil || len(got) != 1 || got[0]["code"] != int32(123) || got[0]["ok"] != int32(0) {
+		t.Fatalf("find = %v, %v", got, err)
+	}
+	checkObserved(t, o, 1, "find", "ok", "")
 }

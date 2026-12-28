@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -190,4 +191,55 @@ func (o *cancelingObserver) Start(ctx context.Context, name string, attrs ...com
 		o.cancel()
 	}
 	return ctx, span
+}
+
+func TestObserverLocalClientBulkWrite(t *testing.T) {
+	uri := os.Getenv("MONGO_OBSERVER_TEST_URI")
+	if uri == "" {
+		t.Skip("requires an explicitly provisioned disposable local MongoDB 8.0+")
+	}
+	parsed, err := url.Parse(uri)
+	if err != nil || parsed.Hostname() != "127.0.0.1" || parsed.Path != "/observer_test" {
+		t.Fatal("fixture URI must use 127.0.0.1 and /observer_test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	control, err := mongo.Connect(options.Client().ApplyURI(uri))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = control.Disconnect(context.Background()) }()
+	collection := control.Database("observer_test").Collection("observer_bulk_items")
+	if err := collection.Drop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const secret = "distinctive-live-bulk-secret-245"
+	if _, err := collection.InsertOne(ctx, bson.M{"_id": secret}); err != nil {
+		t.Fatal(err)
+	}
+	o := &recordingObserver{}
+	var results []*mongo.ClientBulkWriteResult
+	var callErrors []error
+	for _, observer := range []common.Observer{nil, o} {
+		c, err := NewWithOptions(ctx, uri, WithObserver(observer))
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := c.Connection.BulkWrite(ctx, []mongo.ClientBulkWrite{{
+			Database: "observer_test", Collection: "observer_bulk_items",
+			Model: mongo.NewClientInsertOneModel().SetDocument(bson.M{"_id": secret}),
+		}})
+		results = append(results, result)
+		callErrors = append(callErrors, err)
+		_ = c.Close(context.Background())
+	}
+	var bulkError mongo.ClientBulkWriteException
+	if !errors.As(callErrors[1], &bulkError) || bulkError.WriteErrors[0].Code != 11000 {
+		t.Fatalf("BulkWrite error = %v, want duplicate key", callErrors[1])
+	}
+	if !reflect.DeepEqual(results[0], results[1]) || !reflect.DeepEqual(callErrors[0], callErrors[1]) {
+		t.Fatalf("observer changed BulkWrite result or error: %v / %v, %v / %v", results[0], results[1], callErrors[0], callErrors[1])
+	}
+	checkObserved(t, o, 1, "bulkWrite", "write", "11000")
+	assertPrivate(t, o, secret, uri)
 }
