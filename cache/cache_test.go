@@ -146,6 +146,7 @@ func TestNewValidation(t *testing.T) {
 		"periodic no every": {Mode: cache.Periodic, LoadAll: loadAll},
 		"negative timeout":  {Load: load, Timeout: -time.Second},
 		"negative maxstale": {Load: load, MaxStale: -time.Second},
+		"negative missttl":  {Load: load, MissTTL: -time.Second},
 	} {
 		if _, err := cache.New(cfg); err == nil {
 			t.Errorf("%s: expected error", name)

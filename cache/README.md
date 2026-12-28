@@ -26,9 +26,23 @@ cfg, err := c.Get(ctx, tenantID)
   reload fails.
 - **Periodic** serves every read from the cache while a caller-owned
   `Run` loop bulk-refreshes every `Config.Every` via `LoadAll`. A
-  failed refresh keeps the last good copy, and a refresh never undoes
-  a newer local `Set` or `Delete` it raced with. `Load` is optional
-  and loads a single missing key.
+  successful refresh replaces the whole set: keys this cache stored
+  that are no longer in the returned set are removed, so a deleted
+  record stops being served. Set `Config.KeepAbsent` to keep absent
+  keys instead (additive refresh). A failed refresh keeps the last
+  good copy, and a refresh never undoes a newer local `Set` or
+  `Delete` it raced with. With a store shared by several caches,
+  only keys the refreshing cache itself stored are removed. `Load`
+  is optional and loads a single missing key.
+
+`MissTTL` is opt-in negative caching: when `Load` returns an error
+matching `Config.NotFound`, the miss is remembered for `MissTTL` and
+repeated `Get`s return that error without calling `Load` again.
+Zero (the default) remembers nothing. A `Set`, a `Delete`, a
+successful load, or a refresh returning the key clears the
+remembered miss; other load errors are never remembered. The miss
+memory is bounded (1024 keys, oldest dropped first), so unknown
+keys cannot grow it without limit.
 
 `MaxStale` bounds how old a kept answer may be when it is served
 after a failed load, in Fallback mode and in TTL mode with
@@ -69,6 +83,7 @@ refreshes emit `cache.load` / `cache.refresh` spans and a
 `cache.load.duration` histogram; every request counts into
 `cache.requests` with `cache.mode` and `cache.result`
 (`hit`, `load`, `fallback`, `stale_refused`, `not_found`,
-`load_error`, `miss`, `refresh`, `refresh_error`, `store_error`)
+`miss_cached`, `load_error`, `miss`, `refresh`, `refresh_error`,
+`store_error`)
 attributes. Keys and
 values are never recorded.

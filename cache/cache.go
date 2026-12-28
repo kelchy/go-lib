@@ -108,6 +108,18 @@ type Config[K comparable, V any] struct {
 	// ServeStale. An answer older than MaxStale is refused and the
 	// load's error is returned instead. Zero means no bound.
 	MaxStale time.Duration
+	// KeepAbsent keeps keys a Periodic refresh no longer returns.
+	// By default a successful refresh replaces the whole set: keys
+	// this Cache stored that are absent from the returned set are
+	// removed. It has no effect in other modes.
+	KeepAbsent bool
+	// MissTTL remembers a NotFound load error for this long: a Get
+	// within that time returns the remembered error without calling
+	// Load. Zero (the default) keeps no miss memory. A Set, a
+	// Delete, a successful load, or a refresh returning the key
+	// clears the remembered miss. Only errors matching NotFound
+	// are remembered.
+	MissTTL time.Duration
 	// Probe optionally reports whether the source answers, for Ready.
 	Probe func(ctx context.Context) error
 	// Store defaults to an in-memory store.
@@ -124,6 +136,16 @@ type call[V any] struct {
 	err  error
 }
 
+// maxMissEntries bounds the remembered-miss memory; the oldest
+// remembered miss is dropped first.
+const maxMissEntries = 1024
+
+type miss struct {
+	err     error
+	expires time.Time
+	seq     uint64
+}
+
 // Cache is a generic cache filled by a loader. It is safe for
 // concurrent use. Concurrent loads of the same key collapse into one.
 type Cache[K comparable, V any] struct {
@@ -132,10 +154,13 @@ type Cache[K comparable, V any] struct {
 	obs   common.Observer
 	now   func() time.Time
 
-	mu     sync.Mutex
-	calls  map[K]*call[V]
-	gen    map[K]uint64
-	loaded bool
+	mu      sync.Mutex
+	calls   map[K]*call[V]
+	gen     map[K]uint64
+	stored  map[K]struct{}
+	misses  map[K]miss
+	missSeq uint64
+	loaded  bool
 }
 
 // New validates cfg and returns a Cache.
@@ -163,13 +188,18 @@ func New[K comparable, V any](cfg Config[K, V]) (*Cache[K, V], error) {
 	if cfg.MaxStale < 0 {
 		return nil, errors.New("cache: MaxStale must not be negative")
 	}
+	if cfg.MissTTL < 0 {
+		return nil, errors.New("cache: MissTTL must not be negative")
+	}
 	c := &Cache[K, V]{
-		cfg:   cfg,
-		store: cfg.Store,
-		obs:   cfg.Observer,
-		now:   cfg.Now,
-		calls: map[K]*call[V]{},
-		gen:   map[K]uint64{},
+		cfg:    cfg,
+		store:  cfg.Store,
+		obs:    cfg.Observer,
+		now:    cfg.Now,
+		calls:  map[K]*call[V]{},
+		gen:    map[K]uint64{},
+		stored: map[K]struct{}{},
+		misses: map[K]miss{},
 	}
 	if c.store == nil {
 		c.store = NewMemoryStore[K, V]()
@@ -202,6 +232,62 @@ func (c *Cache[K, V]) generation(key K) uint64 {
 	return c.gen[key]
 }
 
+// track records that this Cache stored key, so a replacing Periodic
+// refresh can remove it when it leaves the loaded set. Keys stored
+// by another Cache sharing the same store are not tracked here and
+// are left alone.
+func (c *Cache[K, V]) track(key K) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stored[key] = struct{}{}
+}
+
+func (c *Cache[K, V]) untrack(key K) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.stored, key)
+}
+
+func (c *Cache[K, V]) clearMiss(key K) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.misses, key)
+}
+
+// rememberedMiss returns the remembered NotFound error for key while
+// it is still within MissTTL.
+func (c *Cache[K, V]) rememberedMiss(key K) (error, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	m, ok := c.misses[key]
+	if !ok {
+		return nil, false
+	}
+	if !c.now().Before(m.expires) {
+		delete(c.misses, key)
+		return nil, false
+	}
+	return m.err, true
+}
+
+func (c *Cache[K, V]) rememberMiss(key K, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.misses) >= maxMissEntries {
+		var oldest K
+		var oldestSeq uint64
+		first := true
+		for k, m := range c.misses {
+			if first || m.seq < oldestSeq {
+				oldest, oldestSeq, first = k, m.seq, false
+			}
+		}
+		delete(c.misses, oldest)
+	}
+	c.missSeq++
+	c.misses[key] = miss{err: err, expires: c.now().Add(c.cfg.MissTTL), seq: c.missSeq}
+}
+
 // Get returns the value for key according to the configured mode.
 func (c *Cache[K, V]) Get(ctx context.Context, key K) (V, error) {
 	if ctx == nil {
@@ -229,6 +315,11 @@ func (c *Cache[K, V]) Get(ctx context.Context, key K) (V, error) {
 			return zero, ErrNotCached
 		}
 	case Fallback:
+	}
+	if missErr, remembered := c.rememberedMiss(key); remembered {
+		c.observe(ctx, "miss_cached")
+		var zero V
+		return zero, missErr
 	}
 	return c.load(ctx, key, entry, ok)
 }
@@ -274,7 +365,9 @@ func (c *Cache[K, V]) doLoad(ctx context.Context, key K, fallback Entry[V], hasF
 		span.End()
 		if c.generation(key) == gen {
 			_ = c.store.Set(ctx, key, Entry[V]{Value: val, StoredAt: c.now()})
+			c.track(key)
 		}
+		c.clearMiss(key)
 		c.mu.Lock()
 		c.loaded = true
 		c.mu.Unlock()
@@ -296,6 +389,10 @@ func (c *Cache[K, V]) doLoad(ctx context.Context, key K, fallback Entry[V], hasF
 	}
 	if c.cfg.NotFound != nil && errors.Is(err, c.cfg.NotFound) {
 		_ = c.store.Delete(ctx, key)
+		c.untrack(key)
+		if c.cfg.MissTTL > 0 {
+			c.rememberMiss(key, err)
+		}
 		c.observe(ctx, "not_found")
 		var zero V
 		return zero, err
@@ -323,7 +420,12 @@ func (c *Cache[K, V]) Set(ctx context.Context, key K, val V) error {
 	c.mu.Lock()
 	c.gen[key]++
 	c.mu.Unlock()
-	return c.store.Set(ctx, key, Entry[V]{Value: val, StoredAt: c.now()})
+	if err := c.store.Set(ctx, key, Entry[V]{Value: val, StoredAt: c.now()}); err != nil {
+		return err
+	}
+	c.track(key)
+	c.clearMiss(key)
+	return nil
 }
 
 // Delete evicts key.
@@ -334,7 +436,12 @@ func (c *Cache[K, V]) Delete(ctx context.Context, key K) error {
 	c.mu.Lock()
 	c.gen[key]++
 	c.mu.Unlock()
-	return c.store.Delete(ctx, key)
+	if err := c.store.Delete(ctx, key); err != nil {
+		return err
+	}
+	c.untrack(key)
+	c.clearMiss(key)
+	return nil
 }
 
 // Run refreshes the cache immediately and then every Config.Every,
@@ -365,6 +472,10 @@ func (c *Cache[K, V]) refresh(ctx context.Context) {
 	for k, g := range c.gen {
 		snapshot[k] = g
 	}
+	storedSnapshot := make([]K, 0, len(c.stored))
+	for k := range c.stored {
+		storedSnapshot = append(storedSnapshot, k)
+	}
 	c.mu.Unlock()
 
 	loadCtx, cancel := c.loadContext(ctx)
@@ -384,9 +495,25 @@ func (c *Cache[K, V]) refresh(ctx context.Context) {
 	common.SetSpanStatus(span, common.SpanStatusSuccess)
 	span.End()
 	for key, val := range values {
+		c.clearMiss(key)
 		// Never undo a Set or Delete that raced this refresh.
 		if c.generation(key) == snapshot[key] {
 			_ = c.store.Set(ctx, key, Entry[V]{Value: val, StoredAt: c.now()})
+			c.track(key)
+		}
+	}
+	if !c.cfg.KeepAbsent {
+		// A successful refresh replaces the set: remove keys this
+		// Cache stored before the refresh that are absent from it,
+		// unless a Set or Delete raced the refresh.
+		for _, key := range storedSnapshot {
+			if _, present := values[key]; present {
+				continue
+			}
+			if c.generation(key) == snapshot[key] {
+				_ = c.store.Delete(ctx, key)
+				c.untrack(key)
+			}
 		}
 	}
 	c.mu.Lock()
