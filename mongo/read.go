@@ -19,8 +19,8 @@ func (client Client) Find(ctx context.Context, colname string, filter map[string
 // FindInto finds docs in collection and decodes all of them into out, a
 // pointer to a slice (for example *[]MyStruct). It takes the same options as
 // Find: skip, limit, sort and order, or sorts for several keys, and
-// projection (a bson.D or bson.M) to read only some fields. Absent or nil
-// projection returns whole documents. An option of the wrong type is an
+// projection (a bson.D, bson.M or map[string]interface{}) to read only
+// some fields. Absent or nil projection returns whole documents. An option of the wrong type is an
 // error, not a panic. Use it over Find when the caller wants typed results
 // instead of bson.M. ctx can be nil.
 func (client Client) FindInto(ctx context.Context, colname string, filter map[string]interface{},
@@ -109,17 +109,18 @@ func int64Option(opt map[string]interface{}, name string) (int64, bool, error) {
 	return value, true, nil
 }
 
-// projectionOption reads the projection from an option map: a bson.D or
-// bson.M such as {{"secret", 0}}. Absent or nil means whole documents; any
-// other type is an error rather than a panic.
+// projectionOption reads the projection from an option map: a bson.D,
+// bson.M or plain map[string]interface{} such as {"secret": 0} (bson.M is a
+// named type, so a plain map literal is not one). Absent or nil means whole
+// documents; any other type is an error rather than a panic.
 func projectionOption(opt map[string]interface{}) (interface{}, bool, error) {
 	switch projection := opt["projection"].(type) {
 	case nil:
 		return nil, false, nil
-	case bson.D, bson.M:
+	case bson.D, bson.M, map[string]interface{}:
 		return projection, true, nil
 	default:
-		return nil, false, fmt.Errorf("mongo: option %q must be bson.D or bson.M, got %T", "projection", opt["projection"])
+		return nil, false, fmt.Errorf("mongo: option %q must be bson.D, bson.M or map[string]interface{}, got %T", "projection", opt["projection"])
 	}
 }
 
@@ -152,9 +153,9 @@ func sortOption(opt map[string]interface{}) (bson.D, bool, error) {
 }
 
 // FindOne - function to find first encountered doc in collection, ctx can be
-// nil. Options: skip, sort and order, or sorts, and projection (a bson.D or
-// bson.M) to read only some fields; absent or nil projection returns the
-// whole document. An option of the wrong type is an error, not a panic.
+// nil. Options: skip, sort and order, or sorts, and projection (a bson.D,
+// bson.M or map[string]interface{}) to read only some fields; absent or nil
+// projection returns the whole document. An option of the wrong type is an error, not a panic.
 func (client Client) FindOne(ctx context.Context, colname string,
 	filter map[string]interface{}, opt map[string]interface{}) (*SingleResult, error) {
 	// select collection

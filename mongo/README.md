@@ -26,7 +26,7 @@ Mongo, e := mongo.New(uri)
                 router.JSON(w, r, res)
         }
 ```
-- Read only some fields with "projection" (a bson.D or bson.M) on Find, FindInto and FindOne, so fields a reader must never load (secrets, credentials, personal data) stay on the server. Absent or nil returns whole documents, as before. An option of the wrong type ("projection", "skip", "limit", "sort", "order", "sorts") is an error, not a panic
+- Read only some fields with "projection" (a bson.D, bson.M or map[string]interface{}) on Find, FindInto and FindOne, so fields a reader must never load (secrets, credentials, personal data) stay on the server. Absent or nil returns whole documents, as before. An option of the wrong type ("projection", "skip", "limit", "sort", "order", "sorts") is an error, not a panic. Upgrade note: a "sorts" value that is not a bson.D used to be ignored silently and is now an error, so a caller that relied on it being ignored will see a new error after upgrading
 ```
         docs, e := Mongo.Find(ctx, "users", bson.M{"_id": id}, map[string]interface{}{
                 "projection": bson.D{{Key: "password_hash", Value: 0}}})

@@ -29,6 +29,7 @@ func TestFindProjection(t *testing.T) {
 	c, sent := watched(t,
 		cursorWith(bson.D{{Key: "name", Value: "Ada"}}),
 		cursorWith(bson.D{{Key: "name", Value: "Grace"}}),
+		cursorWith(bson.D{{Key: "name", Value: "Ada"}}),
 		cursorWith(bson.D{{Key: "name", Value: "Ada"}, {Key: "secret", Value: "s3cr3t"}}),
 	)
 
@@ -58,13 +59,26 @@ func TestFindProjection(t *testing.T) {
 		t.Fatalf("sent FindOne projection secret = %d, want 0", got)
 	}
 
+	// a plain map[string]interface{} projection works too: bson.M is a
+	// named type, so a map literal is not one
+	items = nil
+	err = c.FindInto(ctx, "items", nil, map[string]interface{}{
+		"projection": map[string]interface{}{"secret": 0},
+	}, &items)
+	if err != nil || len(items) != 1 || items[0].Name != "Ada" || items[0].Secret != "" {
+		t.Fatalf("FindInto(map projection) = (%+v, %v), want Ada with no secret", items, err)
+	}
+	if got := sent["find"][2].Lookup("projection", "secret").AsInt64(); got != 0 {
+		t.Fatalf("sent map projection secret = %d, want 0", got)
+	}
+
 	// no projection: whole documents, and none sent
 	items = nil
 	if err := c.FindInto(ctx, "items", nil, map[string]interface{}{"projection": nil}, &items); err != nil ||
 		len(items) != 1 || items[0].Secret != "s3cr3t" {
 		t.Fatalf("FindInto(no projection) = (%+v, %v), want the whole document", items, err)
 	}
-	if _, err := sent["find"][2].LookupErr("projection"); err == nil {
+	if _, err := sent["find"][3].LookupErr("projection"); err == nil {
 		t.Fatal("FindInto(no projection) sent a projection")
 	}
 }
@@ -77,7 +91,7 @@ func TestFindOptionWrongTypes(t *testing.T) {
 		opt  map[string]interface{}
 		want string
 	}{
-		{"projection", map[string]interface{}{"projection": "secret"}, `"projection" must be bson.D or bson.M`},
+		{"projection", map[string]interface{}{"projection": "secret"}, `"projection" must be bson.D, bson.M or map[string]interface{}`},
 		{"skip", map[string]interface{}{"skip": 1}, `"skip" must be int64`},
 		{"limit", map[string]interface{}{"limit": "10"}, `"limit" must be int64`},
 		{"sorts", map[string]interface{}{"sorts": "name"}, `"sorts" must be bson.D`},
