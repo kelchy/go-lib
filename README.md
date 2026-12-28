@@ -86,7 +86,7 @@ and releases independently (see [Releases](#releases)).
 
 | Module | Purpose |
 |---|---|
-| [`agent`](agent/README.md) | Agent harness: model/tool run loop, sessions and memory, approval policy, hooks, history compaction, structured output, subagents. Provider connectors are opt-in packages inside the module: `agent/anthropic`, `agent/openai`, `agent/gemini`, `agent/grok` (text), `agent/openai/voice`, `agent/grok/voice`, `agent/gemini/voice` (realtime speech), `agent/voice` and `agent/text` (generic session/channel layers with stdin and REST channels, per-sender routing), `agent/mcp` (MCP tools as agent tools), `agent/convex` (shared session memory in Convex). |
+| [`agent`](agent/README.md) | Agent harness: model/tool run loop, sessions and memory, approval policy, hooks, history compaction, structured output, subagents. Provider connectors are opt-in packages inside the module: `agent/anthropic`, `agent/openai` (Chat Completions by default, opt-in compatible Responses API), `agent/gemini`, `agent/grok` (text), `agent/openai/voice`, `agent/grok/voice`, `agent/gemini/voice` (realtime speech), `agent/voice` and `agent/text` (generic session/channel layers with stdin and REST channels, per-sender routing, REST setup options for opt-in quiet-period grouping and bounded message-ID deduplication), `agent/mcp` (MCP tools as agent tools), `agent/convex` (shared session memory in Convex), `agent/fallback` (optional backup model when the primary fails, per model call). |
 | [`mcp/client`](mcp/client/README.md) | Model Context Protocol client over Streamable HTTP or a stdio subprocess: call tools, read resources and prompts. |
 | [`mcp/server`](mcp/server/README.md) | MCP server: register tools, prompts and resources; serve over stdio or mount on an existing router. |
 
@@ -94,14 +94,14 @@ and releases independently (see [Releases](#releases)).
 
 | Module | Purpose |
 |---|---|
-| [`http/server`](http/server/README.md) | HTTP router/server with middleware, CORS, static files, h2c, graceful shutdown with draining, connection timeouts, opt-in observability. |
-| [`http/client`](http/client/README.md) | HTTP client with rate limiting and opt-in observability (client spans, duration histogram, trace propagation). |
-| [`mongo`](mongo/README.md) | MongoDB wrapper with driver-free index and atomic claim options — callers need not import the Mongo driver to build arguments. |
-| [`redis`](redis/example/redis_example.go) | Redis client: get/set with TTL, keys, distributed lock/unlock, TLS client certificates. |
-| [`convex`](convex/README.md) | Convex HTTP API client: call deployed query/mutation/action functions, with optional pub/sub for session-owner messages. |
+| [`http/server`](http/server/README.md) | HTTP router/server with middleware, CORS, static files, h2c, graceful shutdown with draining, connection timeouts, opt-in observability, spoof-proof client IP (RemoteAddr by default, opt-in trusted-proxy X-Forwarded-For). |
+| [`http/client`](http/client/README.md) | HTTP client with rate limiting, optional response size limits, and opt-in observability (client spans, duration histogram, trace propagation). |
+| [`mongo`](mongo/README.md) | MongoDB wrapper with driver-free index and atomic claim options, plus optional command spans and duration metrics. |
+| [`redis`](redis/README.md) | Redis client: get/set with TTL, keys, distributed lock/unlock, TLS client certificates. |
+| [`convex`](convex/README.md) | Convex HTTP API client: call deployed query/mutation/action functions, with optional pub/sub for session-owner messages and opt-in per-call observability through `common.Observer` (client span + `convex.call.duration` histogram, no args or secrets recorded). |
 | [`rmq/publisher`](rmq/publisher/README.md) | RabbitMQ publisher, simpler and safer than the raw client. |
 | [`rmq/consumer`](rmq/consumer/README.md) | RabbitMQ consumer with the same shape as the publisher. |
-| [`cache`](cache/README.md) | Generic cache in front of a slow or unreliable source: Fallback, TTL and Periodic modes, singleflight, bounded load timeout, in-memory by default, optional Redis-backed store (`cache/redisstore`) that keeps Redis out of in-memory users' builds. |
+| [`cache`](cache/README.md) | Generic cache in front of a slow or unreliable source: Fallback, TTL and Periodic modes (opt-in replacing refresh, opt-in negative caching), singleflight, bounded load timeout, in-memory by default, optional Redis-backed store (`cache/redisstore`) that keeps Redis out of in-memory users' builds. |
 | [`schedule`](schedule/README.md) | Occurrence calculation from explicit instants: one-off and interval schedules, daylight-saving safe. |
 | [`auth`](auth/README.md) | Identity primitives: Google ID-token verification, AWS ALB JWT signing/validation, audience-bound session tokens. The app owns authorization and sessions. |
 
@@ -110,8 +110,8 @@ and releases independently (see [Releases](#releases)).
 | Module | Purpose |
 |---|---|
 | [`otel`](otel/README.md) | OpenTelemetry singleton: one client owns tracer/meter providers and the OTLP/HTTP exporter, plugs into every go-lib observer hook, optional Prometheus scrape endpoint. |
-| [`common`](common/observer.go) | Shared contracts, notably `common.Observer` — the dependency-free observability interface packages accept, so cores import no OpenTelemetry. |
-| [`log`](log/example/log_example.go) | Scoped structured logging used across go-lib (`AGENT_*`, `OTEL_*`, …), plain or JSON. |
+| [`common`](common/README.md) | Shared contracts, notably `common.Observer` — the dependency-free observability interface packages accept, so cores import no OpenTelemetry. |
+| [`log`](log/README.md) | Scoped structured logging used across go-lib (`AGENT_*`, `OTEL_*`, …), plain or JSON. |
 
 ## Observability
 
@@ -151,7 +151,7 @@ publishes the GitHub release. There are no manual tags. Depend on modules
 with normal Go version pins, e.g.:
 
 ```bash
-go get github.com/kelchy/go-lib/agent@v0.2.1
+go get github.com/kelchy/go-lib/agent@v0.3.0
 ```
 
 ## Development

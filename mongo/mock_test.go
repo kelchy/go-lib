@@ -22,15 +22,20 @@ import (
 // deployment. Queue command responses on deployment before invoking operations.
 func mockMongo(t *testing.T, responses ...bson.D) (*mongo.Client, *drivertest.MockDeployment) {
 	t.Helper()
-	deployment := drivertest.NewMockDeployment(responses...)
 	clientOptions := options.Client()
-	clientOptions.Deployment = deployment //nolint:staticcheck // Driver test hook required for an in-memory deployment.
+	deployment := mockDeployment(clientOptions, responses...)
 	client, err := mongo.Connect(clientOptions)
 	if err != nil {
 		t.Fatalf("connect mock MongoDB client: %v", err)
 	}
 	t.Cleanup(func() { _ = client.Disconnect(context.Background()) })
 	return client, deployment
+}
+
+func mockDeployment(clientOptions *options.ClientOptions, responses ...bson.D) *drivertest.MockDeployment {
+	deployment := drivertest.NewMockDeployment(responses...)
+	clientOptions.Deployment = deployment //nolint:staticcheck // Driver test hook required for an in-memory deployment.
+	return deployment
 }
 
 func TestMockMongoFind(t *testing.T) {

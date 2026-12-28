@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,14 +83,15 @@ const (
 //	POST {baseURL}{sendPath}   {"to":"...","text":"...","metadata":{...}}
 //	POST (webhook, inbound)    {"id":"...","from":"...","text":"...","metadata":{...}}
 type restChannel struct {
-	baseURL  string
-	apiKey   string
-	sendPath string
-	authHdr  string
-	to       string
-	client   *http.Client
-	observer common.Observer
-	inbox    chan Message
+	baseURL     string
+	apiKey      string
+	sendPath    string
+	authHdr     string
+	to          string
+	client      *http.Client
+	observer    common.Observer
+	inbox       chan Message
+	burstConfig BurstConfig
 }
 
 // RESTOption configures NewRESTChannel.
@@ -119,6 +122,13 @@ func WithHTTPClient(client *http.Client) RESTOption {
 	return func(c *restChannel) { c.client = client }
 }
 
+// WithQuietPeriod groups inbound texts per sender after d of silence. Zero
+// preserves immediate delivery, including commands. Negative values are invalid.
+// The first ReadMessage context owns the reader and timers; cancel it when done.
+func WithQuietPeriod(d time.Duration) RESTOption {
+	return func(c *restChannel) { c.burstConfig.QuietPeriod = d }
+}
+
 // NewRESTChannel builds a REST gateway channel. Empty baseURL/apiKey
 // fall back to TEXT_GATEWAY_URL / TEXT_GATEWAY_API_KEY. Mount
 // WebhookHandler on the project's HTTP server for inbound messages.
@@ -143,6 +153,9 @@ func NewRESTChannel(baseURL, apiKey string, opts ...RESTOption) (*RESTChannel, e
 	for _, opt := range opts {
 		opt(c)
 	}
+	if c.burstConfig.QuietPeriod < 0 {
+		return nil, errors.New("text quiet period must not be negative")
+	}
 	return &RESTChannel{restChannel: c}, nil
 }
 
@@ -150,6 +163,19 @@ func NewRESTChannel(baseURL, apiKey string, opts ...RESTOption) (*RESTChannel, e
 // a Channel plus its inbound WebhookHandler.
 type RESTChannel struct {
 	*restChannel
+	once   sync.Once
+	reader Channel
+}
+
+// ReadMessage returns inbound messages, grouped when WithQuietPeriod is set.
+// Construction alone starts no background work. Cancel the first read context
+// to release grouping resources; subsequent contexts only cancel their wait.
+func (c *RESTChannel) ReadMessage(ctx context.Context) (Message, error) {
+	if c.burstConfig.QuietPeriod == 0 {
+		return c.restChannel.ReadMessage(ctx)
+	}
+	c.once.Do(func() { c.reader = newBurstChannel(ctx, c.restChannel, c.burstConfig) })
+	return c.reader.ReadMessage(ctx)
 }
 
 type restOutbound struct {
@@ -175,9 +201,30 @@ func (c *restChannel) ReadMessage(ctx context.Context) (Message, error) {
 	}
 }
 
+var randRead = rand.Read
+
+// idempotencyKey resolves the Idempotency-Key for one send:
+// Metadata["idempotency_key"] if the app sets it, else Message.ID,
+// else a new random key, so a gateway that honours the header
+// never delivers one send twice and apps need not set a key.
+func idempotencyKey(msg Message) (string, error) {
+	if key := msg.Metadata["idempotency_key"]; key != "" {
+		return key, nil
+	}
+	if msg.ID != "" {
+		return msg.ID, nil
+	}
+	var b [16]byte
+	if _, err := randRead(b[:]); err != nil {
+		return "", fmt.Errorf("text gateway send: idempotency key: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
 // WriteMessage POSTs one outbound message to the gateway. The
 // recipient comes from Metadata["to"], else Metadata["sender"]
-// (reply), else the WithRecipient default. With WithObserver the
+// (reply), else the WithRecipient default. Every send carries an
+// Idempotency-Key header (see idempotencyKey). With WithObserver the
 // send is observed (client span, duration histogram, trace context
 // injected); ctx parents the span, so Bridge passing the turn's
 // session context joins the send to the turn's trace. ctx can be
@@ -202,7 +249,13 @@ func (c *restChannel) WriteMessage(ctx context.Context, msg Message) error {
 		reqErr = err
 		return err
 	}
+	key, err := idempotencyKey(msg)
+	if err != nil {
+		reqErr = err
+		return err
+	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", key)
 	if c.apiKey != "" {
 		value := c.apiKey
 		if strings.EqualFold(c.authHdr, "Authorization") {

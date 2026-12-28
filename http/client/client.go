@@ -7,8 +7,6 @@ import (
 	"strings"
 	"net"
 	"net/http"
-	"crypto/tls"
-	"golang.org/x/net/http2"
 	"github.com/kelchy/go-lib/common"
 	"github.com/kelchy/go-lib/log"
 )
@@ -23,6 +21,7 @@ type Client struct {
 	log	log.Log
 	JSON	bool
 	observer common.Observer
+	maxResponseSize int64
 }
 
 // New - creates an returns http client
@@ -51,14 +50,14 @@ func New() (Client, error) {
 // NewHTTP2 - creates and returns http/2 client
 func NewHTTP2() (Client, error) {
 	var client Client
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
 	c := &http.Client{
-		Transport: &http2.Transport{
-			// So http2.Transport doesn't complain the URL scheme isn't 'https'
-			AllowHTTP: true,
-			// Pretend we are dialing a TLS endpoint.
-			// Note, we ignore the passed tls.Config
-			DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
-				// h2c
+		Transport: &http.Transport{
+			Protocols: protocols,
+			// Preserve cleartext HTTP/2 for https URLs as well as http URLs.
+			// Proxy stays nil, matching the previous transport.
+			DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				return (&net.Dialer{}).DialContext(ctx, network, addr)
 			},
 		},
@@ -89,6 +88,12 @@ func (c *Client) SetLogger(logtype string) {
 // SetJSON - changes the default JSON true to false - HTML content
 func (c *Client) SetJSON(enabled bool) {
 	c.JSON = enabled
+}
+
+// SetMaxResponseSize limits response body bytes read after decompression.
+// Zero (the default) and negative values disable the limit.
+func (c *Client) SetMaxResponseSize(bytes int64) {
+	c.maxResponseSize = bytes
 }
 
 // Get - http call using get method, timeout in milli
@@ -134,9 +139,9 @@ func (c Client) req(ctx context.Context, method string, url string, data []byte,
 	res.log = c.log
 	req, e := http.NewRequestWithContext(ctx, strings.ToUpper(method), url, bytes.NewBuffer(data))
 	if e != nil {
-		c.log.Error("HTTPC_NEW", e)
+		reqErr = diagnosticError(e)
+		c.log.Error("HTTPC_NEW", reqErr)
 		res.Error = e
-		reqErr = e
 		return res
 	}
 
@@ -149,14 +154,16 @@ func (c Client) req(ctx context.Context, method string, url string, data []byte,
 
 	resp, e := c.Client.Do(req)
 	if e != nil {
-		c.log.Error("HTTPC_DO", e)
+		reqErr = diagnosticError(e)
+		c.log.Error("HTTPC_DO", reqErr)
 		res.Error = e
-		reqErr = e
 		return res
 	}
 	status = resp.StatusCode
 	res.Response = *resp
-	if c.JSON {
+	if c.maxResponseSize > 0 {
+		res.parseLimited(c.maxResponseSize, c.JSON)
+	} else if c.JSON {
 		res.JSONparse()
 	} else {
 		res.HTMLparse()

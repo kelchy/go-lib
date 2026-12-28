@@ -1,5 +1,5 @@
 // Package openai is the OpenAI connector for the agent harness: it
-// implements agent.Model over the OpenAI Chat Completions API, so a
+// implements agent.Model over Chat Completions or the Responses API, so a
 // project plugs an OpenAI model into agent.New like any other provider.
 // Provider connectors are packages inside the agent module with the same
 // shape — New(apiKey, model, opts...) returning an agent.Model — opt-in
@@ -7,14 +7,16 @@
 // OpenAI, or both is a constructor choice, not a harness change:
 //
 //	model, err := anthropic.New("", "claude-sonnet-4-5") // either
-//	model, err := openai.New("", "gpt-5")                // or
+//	model, err := openai.New("", "gpt-5.4-mini")                // or
 //	harness, err := agent.New(model, ...)                // same harness
 //
-// Chat Completions is used rather than the Responses API because its
+// Chat Completions is the default because its
 // message list maps one-to-one onto the harness conversation (system /
 // user / assistant tool_calls / tool results) and its streaming chunks
 // carry text deltas plus a final usage chunk, matching Complete and
 // CompleteStream without server-side conversation state.
+// WithResponsesAPI opts into stateless Responses, including reasoning
+// replay through Message.ProviderData, on any compatible endpoint.
 //
 // This is a library, not a server: it owns no transport, session or call
 // state. A voice or chat server composes it with the harness, MCP tools
@@ -43,26 +45,35 @@ import (
 
 // DefaultModel is the model New uses when model is empty, so a
 // project only names a model in code when it wants a different one.
-const DefaultModel = "gpt-5"
+// It defaults to no reasoning effort, so Chat Completions tool calls
+// work without extra options. Name a model explicitly for a stronger
+// or reasoning model, and in production generally: any default will
+// eventually be retired by the provider.
+const DefaultModel = "gpt-5.4-mini"
 
 // Client is an OpenAI-backed agent.Model. It is safe for concurrent
 // use; per-conversation state lives in the harness, not here.
 type Client struct {
-	sdk         sdk.Client
-	model       string
-	maxTokens   int64
-	temperature *float64
-	log         log.Log
+	sdk             sdk.Client
+	model           string
+	maxTokens       int64
+	temperature     *float64
+	reasoningEffort string
+	responsesAPI    bool
+	responsesHost   string
+	log             log.Log
 }
 
 var _ agent.Model = (*Client)(nil)
 
 type config struct {
-	baseURL     string
-	maxTokens   int64
-	temperature *float64
-	httpClient  *http.Client
-	logType     string
+	baseURL         string
+	maxTokens       int64
+	temperature     *float64
+	reasoningEffort string
+	responsesAPI    bool
+	httpClient      *http.Client
+	logType         string
 }
 
 // Option configures a Client at construction. Every provider connector
@@ -75,7 +86,7 @@ func WithBaseURL(url string) Option {
 }
 
 // WithMaxTokens caps output tokens per completion (default 4096). It is
-// sent as max_completion_tokens, the current Chat Completions field.
+// sent as max_completion_tokens in Chat mode or max_output_tokens in Responses.
 func WithMaxTokens(maxTokens int64) Option {
 	return func(c *config) { c.maxTokens = maxTokens }
 }
@@ -83,6 +94,18 @@ func WithMaxTokens(maxTokens int64) Option {
 // WithTemperature sets sampling temperature.
 func WithTemperature(temperature float64) Option {
 	return func(c *config) { c.temperature = &temperature }
+}
+
+// WithReasoningEffort sets reasoning_effort (Chat) or reasoning.effort
+// (Responses) on each request (for
+// example "none", "low" or "medium"; supported values are
+// model-specific and passed through as given). It is unset by
+// default, and an empty value leaves it unset, so current behaviour
+// does not change. Some reasoning models refuse function tools on
+// Chat Completions unless reasoning_effort is "none"; set that here
+// to use such a model with tools through this connector.
+func WithReasoningEffort(effort string) Option {
+	return func(c *config) { c.reasoningEffort = strings.TrimSpace(effort) }
 }
 
 // WithHTTPClient uses a custom HTTP client (timeouts, transport policy).
@@ -130,11 +153,14 @@ func New(apiKey, model string, opts ...Option) (*Client, error) {
 		sdkOpts = append(sdkOpts, option.WithHTTPClient(cfg.httpClient))
 	}
 	return &Client{
-		sdk:         sdk.NewClient(sdkOpts...),
-		model:       model,
-		maxTokens:   cfg.maxTokens,
-		temperature: cfg.temperature,
-		log:         l,
+		sdk:             sdk.NewClient(sdkOpts...),
+		model:           model,
+		maxTokens:       cfg.maxTokens,
+		temperature:     cfg.temperature,
+		reasoningEffort: cfg.reasoningEffort,
+		responsesAPI:    cfg.responsesAPI,
+		responsesHost:   responseHost(cfg.baseURL),
+		log:             l,
 	}, nil
 }
 
@@ -142,11 +168,16 @@ func New(apiKey, model string, opts ...Option) (*Client, error) {
 func (c *Client) Model() string { return c.model }
 
 // Complete runs one model invocation, converting the harness request to
-// Chat Completions and the reply back, including tool calls. ctx can be
+// the configured API and the reply back, including tool calls. ctx can be
 // nil.
 func (c *Client) Complete(ctx context.Context, req agent.Request) (agent.Response, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if c.responsesAPI {
+		resp, err := c.completeResponses(ctx, req, nil, false)
+		c.log.Error("AGENT_OPENAI_COMPLETE", err)
+		return resp, err
 	}
 	params, err := c.params(req)
 	if err != nil {
@@ -168,6 +199,11 @@ func (c *Client) Complete(ctx context.Context, req agent.Request) (agent.Respons
 func (c *Client) CompleteStream(ctx context.Context, req agent.Request, onDelta func(string) error) (agent.Response, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if c.responsesAPI {
+		resp, err := c.completeResponses(ctx, req, onDelta, true)
+		c.log.Error("AGENT_OPENAI_STREAM", err)
+		return resp, err
 	}
 	params, err := c.params(req)
 	if err != nil {
@@ -203,6 +239,9 @@ func (c *Client) params(req agent.Request) (sdk.ChatCompletionNewParams, error) 
 	}
 	if c.temperature != nil {
 		params.Temperature = param.NewOpt(*c.temperature)
+	}
+	if c.reasoningEffort != "" {
+		params.ReasoningEffort = shared.ReasoningEffort(c.reasoningEffort)
 	}
 	if req.System != "" {
 		params.Messages = append(params.Messages, sdk.SystemMessage(req.System))

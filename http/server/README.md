@@ -74,3 +74,24 @@ and no OpenTelemetry dependency is imported.
 	defer obs.Shutdown(context.Background())
 	rtr.SetObserver(obs)
 ```
+
+### Client IP
+
+`server.ClientIP(r)` returns the client IP. By default it is the TCP peer
+address (`RemoteAddr`) only: forwarded headers such as `X-Forwarded-For` and
+`X-Real-IP` are never trusted, so a client cannot spoof its IP, and behind a
+reverse proxy the value is the proxy's IP.
+
+Behind reverse proxies you control, declare them at construction and
+`X-Forwarded-For` is read — but only on requests whose TCP peer is a declared
+proxy, walking the chain right-to-left past trusted hops. A client reaching
+the server directly still cannot spoof: its `X-Forwarded-For` is ignored and
+its peer address is the client IP. Each entry is a CIDR prefix or a single IP;
+an invalid entry is a constructor error. A trusted proxy that sends no
+`X-Forwarded-For` yields an empty client IP (fail-closed).
+
+```
+        rtr, err := server.NewWithOptions(&server.Options{
+                TrustedProxies: []string{"10.0.0.0/8", "127.0.0.1"},
+        })
+```

@@ -625,3 +625,37 @@ func TestExtendsAndSameMessage(t *testing.T) {
 		t.Fatal("lastHash")
 	}
 }
+
+func TestProviderDataRoundTripAndRewrite(t *testing.T) {
+	fake := newFake()
+	writer, reader := memoryWith(fake), memoryWith(fake)
+	// The existing schema/template store message JSON as a string; no migration.
+	history := []agent.Message{
+		{Role: agent.RoleUser, Content: "old stored message"},
+		{Role: agent.RoleAssistant, Content: "answer", ProviderData: []byte(`{"format":"provider.v1","output":[{"type":"reasoning","encrypted_content":"opaque-253"}]}`)},
+	}
+	if err := writer.Save(context.Background(), "session", history); err != nil {
+		t.Fatal(err)
+	}
+	var old map[string]any
+	if err := json.Unmarshal([]byte(fake.sessions["session"][0].Message), &old); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := old["provider_data"]; exists {
+		t.Fatal("empty ProviderData must be omitted for older messages")
+	}
+	loaded, err := reader.Load(context.Background(), "session")
+	if err != nil || len(loaded) != 2 || string(loaded[1].ProviderData) != string(history[1].ProviderData) || loaded[0].ProviderData != nil {
+		t.Fatalf("loaded = %+v, %v", loaded, err)
+	}
+	// Only the opaque data changed. It must trigger a replace rather than be
+	// mistaken for an unchanged prefix and silently skipped on save.
+	loaded[1].ProviderData = []byte(`{"format":"provider.v1","output":[]}`)
+	if err := reader.Save(context.Background(), "session", loaded); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := writer.Load(context.Background(), "session")
+	if err != nil || len(reloaded) != 2 || string(reloaded[1].ProviderData) != string(loaded[1].ProviderData) {
+		t.Fatalf("provider-only rewrite = %+v, %v", reloaded, err)
+	}
+}
