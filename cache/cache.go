@@ -108,11 +108,13 @@ type Config[K comparable, V any] struct {
 	// ServeStale. An answer older than MaxStale is refused and the
 	// load's error is returned instead. Zero means no bound.
 	MaxStale time.Duration
-	// KeepAbsent keeps keys a Periodic refresh no longer returns.
-	// By default a successful refresh replaces the whole set: keys
-	// this Cache stored that are absent from the returned set are
-	// removed. It has no effect in other modes.
-	KeepAbsent bool
+	// ReplaceOnRefresh makes a successful Periodic refresh replace
+	// the whole set: keys this Cache stored that are absent from
+	// the returned set are removed, so a deleted record stops
+	// being served. The default (false) is today's additive
+	// refresh, which keeps absent keys. It has no effect in other
+	// modes.
+	ReplaceOnRefresh bool
 	// MissTTL remembers a NotFound load error for this long: a Get
 	// within that time returns the remembered error without calling
 	// Load. Zero (the default) keeps no miss memory. A Set, a
@@ -378,22 +380,32 @@ func (c *Cache[K, V]) doLoad(ctx context.Context, key K, fallback Entry[V], hasF
 	common.SetSpanStatus(span, common.SpanStatusFailure)
 	span.End()
 
-	// A Set or Delete that raced the load is newer than its result.
-	if c.generation(key) != gen {
-		if entry, ok, getErr := c.store.Get(ctx, key); getErr == nil && ok {
-			c.observe(ctx, "fallback")
-			return entry.Value, nil
-		}
-		var zero V
-		return zero, err
-	}
 	if c.cfg.NotFound != nil && errors.Is(err, c.cfg.NotFound) {
+		// A Set or Delete that raced the load is newer than its
+		// result: never evict or remember a miss over it.
+		if c.generation(key) != gen {
+			if entry, ok, getErr := c.store.Get(ctx, key); getErr == nil && ok {
+				c.observe(ctx, "fallback")
+				return entry.Value, nil
+			}
+			var zero V
+			return zero, err
+		}
 		_ = c.store.Delete(ctx, key)
 		c.untrack(key)
 		if c.cfg.MissTTL > 0 {
 			c.rememberMiss(key, err)
 		}
 		c.observe(ctx, "not_found")
+		var zero V
+		return zero, err
+	}
+	// A Set or Delete that raced the load is newer than its result.
+	if c.generation(key) != gen {
+		if entry, ok, getErr := c.store.Get(ctx, key); getErr == nil && ok {
+			c.observe(ctx, "fallback")
+			return entry.Value, nil
+		}
 		var zero V
 		return zero, err
 	}
@@ -502,7 +514,7 @@ func (c *Cache[K, V]) refresh(ctx context.Context) {
 			c.track(key)
 		}
 	}
-	if !c.cfg.KeepAbsent {
+	if c.cfg.ReplaceOnRefresh {
 		// A successful refresh replaces the set: remove keys this
 		// Cache stored before the refresh that are absent from it,
 		// unless a Set or Delete raced the refresh.

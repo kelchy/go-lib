@@ -24,13 +24,13 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 }
 
 func TestPeriodicRefreshReplacesSet(t *testing.T) {
-	for _, keepAbsent := range []bool{false, true} {
-		t.Run(fmt.Sprint("keepAbsent=", keepAbsent), func(t *testing.T) {
+	for _, replace := range []bool{false, true} {
+		t.Run(fmt.Sprint("replaceOnRefresh=", replace), func(t *testing.T) {
 			var mu sync.Mutex
 			values := map[string]string{"a": "1", "b": "1"}
 			var loadErr error
 			c := mustNew(t, cache.Config[string, string]{
-				Mode: cache.Periodic, Every: 5 * time.Millisecond, KeepAbsent: keepAbsent,
+				Mode: cache.Periodic, Every: 5 * time.Millisecond, ReplaceOnRefresh: replace,
 				LoadAll: func(context.Context) (map[string]string, error) {
 					mu.Lock()
 					defer mu.Unlock()
@@ -70,9 +70,9 @@ func TestPeriodicRefreshReplacesSet(t *testing.T) {
 			// Give a replacing refresh its chance, then check b.
 			time.Sleep(20 * time.Millisecond)
 			v, err := get("b")
-			if keepAbsent {
+			if !replace {
 				if err != nil || v != "1" {
-					t.Fatalf("KeepAbsent b = %q, %v; want kept", v, err)
+					t.Fatalf("default additive b = %q, %v; want kept", v, err)
 				}
 			} else if !errors.Is(err, cache.ErrNotCached) {
 				t.Fatalf("absent b = %q, %v; want removed", v, err)
@@ -92,7 +92,7 @@ func TestPeriodicRefreshReplacesSet(t *testing.T) {
 			loadErr = nil
 			values = map[string]string{}
 			mu.Unlock()
-			if !keepAbsent {
+			if replace {
 				waitFor(t, "empty refresh", func() bool {
 					_, err := get("a")
 					return errors.Is(err, cache.ErrNotCached)
@@ -100,7 +100,7 @@ func TestPeriodicRefreshReplacesSet(t *testing.T) {
 			} else {
 				time.Sleep(20 * time.Millisecond)
 				if v, err := get("a"); err != nil || v != "2" {
-					t.Fatalf("KeepAbsent empty refresh a = %q, %v", v, err)
+					t.Fatalf("default additive empty refresh a = %q, %v", v, err)
 				}
 			}
 			if err := c.Ready(context.Background()); err != nil {
@@ -117,7 +117,7 @@ func TestRefreshRemovalDoesNotUndoRacedSet(t *testing.T) {
 	calls := 0
 	var mu sync.Mutex
 	c := mustNew(t, cache.Config[string, string]{
-		Mode: cache.Periodic, Every: time.Hour,
+		Mode: cache.Periodic, Every: time.Hour, ReplaceOnRefresh: true,
 		LoadAll: func(context.Context) (map[string]string, error) {
 			mu.Lock()
 			calls++
@@ -339,5 +339,80 @@ func TestMissTTLZeroAndCap(t *testing.T) {
 	}
 	if loads[newest] != 1 {
 		t.Fatalf("newest miss loads = %d, want 1 (still remembered)", loads[newest])
+	}
+}
+
+// A Set or Delete racing a NotFound load is newer than the load: the
+// Set value survives, and no miss is remembered over either.
+func TestSetRacingNotFoundLoadIsNotEvictedOrRemembered(t *testing.T) {
+	for _, racedSet := range []bool{true, false} {
+		t.Run(fmt.Sprint("racedSet=", racedSet), func(t *testing.T) {
+			started := make(chan struct{})
+			release := make(chan struct{})
+			var once sync.Once
+			var mu sync.Mutex
+			calls := 0
+			c := mustNew(t, cache.Config[string, string]{
+				Mode: cache.Fallback, NotFound: errGone, MissTTL: time.Hour,
+				Load: func(context.Context, string) (string, error) {
+					mu.Lock()
+					calls++
+					n := calls
+					mu.Unlock()
+					if n == 1 {
+						once.Do(func() { close(started) })
+						<-release
+						return "", errGone
+					}
+					if racedSet {
+						return "7", nil
+					}
+					return "", errGone
+				},
+			})
+			ctx := context.Background()
+			type result struct {
+				v   string
+				err error
+			}
+			done := make(chan result, 1)
+			go func() {
+				v, err := c.Get(ctx, "k")
+				done <- result{v, err}
+			}()
+			<-started
+			if racedSet {
+				if err := c.Set(ctx, "k", "7"); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := c.Delete(ctx, "k"); err != nil {
+				t.Fatal(err)
+			}
+			close(release)
+			first := <-done
+			if racedSet {
+				if first.err != nil || first.v != "7" {
+					t.Fatalf("raced Get = %q, %v; want 7", first.v, first.err)
+				}
+			} else if !errors.Is(first.err, errGone) {
+				t.Fatalf("raced Delete Get err = %v; want NotFound", first.err)
+			}
+			// No miss was remembered: the next Get loads again
+			// instead of answering miss_cached.
+			v, err := c.Get(ctx, "k")
+			mu.Lock()
+			n := calls
+			mu.Unlock()
+			if n != 2 {
+				t.Fatalf("loads = %d, want 2 (no remembered miss)", n)
+			}
+			if racedSet {
+				if err != nil || v != "7" {
+					t.Fatalf("next Get = %q, %v; want 7", v, err)
+				}
+			} else if !errors.Is(err, errGone) {
+				t.Fatalf("next Get err = %v; want NotFound", err)
+			}
+		})
 	}
 }

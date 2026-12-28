@@ -26,13 +26,18 @@ cfg, err := c.Get(ctx, tenantID)
   reload fails.
 - **Periodic** serves every read from the cache while a caller-owned
   `Run` loop bulk-refreshes every `Config.Every` via `LoadAll`. A
-  successful refresh replaces the whole set: keys this cache stored
-  that are no longer in the returned set are removed, so a deleted
-  record stops being served. Set `Config.KeepAbsent` to keep absent
-  keys instead (additive refresh). A failed refresh keeps the last
-  good copy, and a refresh never undoes a newer local `Set` or
-  `Delete` it raced with. With a store shared by several caches,
-  only keys the refreshing cache itself stored are removed. `Load`
+  successful refresh is additive by default: keys absent from the
+  returned set are kept. Set `Config.ReplaceOnRefresh` when
+  `LoadAll` returns the whole set (an allow-list or membership
+  set): a successful refresh then removes keys this cache stored
+  that are no longer returned, so a deleted record stops being
+  served. Leave it off when callers `Set` keys outside `LoadAll`'s
+  set and expect them to survive a refresh. A failed refresh keeps
+  the last good copy, and a refresh never undoes a newer local
+  `Set` or `Delete` it raced with. With a store shared by several
+  caches (for example Redis), a key is removed only by the cache
+  that stored it; a replica that never stored a key will not
+  remove it. `Load`
   is optional and loads a single missing key.
 
 `MissTTL` is opt-in negative caching: when `Load` returns an error
