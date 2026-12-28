@@ -139,9 +139,9 @@ func (c Client) req(ctx context.Context, method string, url string, data []byte,
 	res.log = c.log
 	req, e := http.NewRequestWithContext(ctx, strings.ToUpper(method), url, bytes.NewBuffer(data))
 	if e != nil {
-		c.log.Error("HTTPC_NEW", e)
+		reqErr = diagnosticError(e)
+		c.log.Error("HTTPC_NEW", reqErr)
 		res.Error = e
-		reqErr = e
 		return res
 	}
 
@@ -154,9 +154,9 @@ func (c Client) req(ctx context.Context, method string, url string, data []byte,
 
 	resp, e := c.Client.Do(req)
 	if e != nil {
-		c.log.Error("HTTPC_DO", e)
+		reqErr = diagnosticError(e)
+		c.log.Error("HTTPC_DO", reqErr)
 		res.Error = e
-		reqErr = e
 		return res
 	}
 	status = resp.StatusCode

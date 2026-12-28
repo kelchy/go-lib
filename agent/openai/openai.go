@@ -7,7 +7,7 @@
 // OpenAI, or both is a constructor choice, not a harness change:
 //
 //	model, err := anthropic.New("", "claude-sonnet-4-5") // either
-//	model, err := openai.New("", "gpt-5")                // or
+//	model, err := openai.New("", "gpt-5.4-mini")                // or
 //	harness, err := agent.New(model, ...)                // same harness
 //
 // Chat Completions is used rather than the Responses API because its
@@ -43,26 +43,32 @@ import (
 
 // DefaultModel is the model New uses when model is empty, so a
 // project only names a model in code when it wants a different one.
-const DefaultModel = "gpt-5"
+// It defaults to no reasoning effort, so Chat Completions tool calls
+// work without extra options. Name a model explicitly for a stronger
+// or reasoning model, and in production generally: any default will
+// eventually be retired by the provider.
+const DefaultModel = "gpt-5.4-mini"
 
 // Client is an OpenAI-backed agent.Model. It is safe for concurrent
 // use; per-conversation state lives in the harness, not here.
 type Client struct {
-	sdk         sdk.Client
-	model       string
-	maxTokens   int64
-	temperature *float64
-	log         log.Log
+	sdk             sdk.Client
+	model           string
+	maxTokens       int64
+	temperature     *float64
+	reasoningEffort string
+	log             log.Log
 }
 
 var _ agent.Model = (*Client)(nil)
 
 type config struct {
-	baseURL     string
-	maxTokens   int64
-	temperature *float64
-	httpClient  *http.Client
-	logType     string
+	baseURL         string
+	maxTokens       int64
+	temperature     *float64
+	reasoningEffort string
+	httpClient      *http.Client
+	logType         string
 }
 
 // Option configures a Client at construction. Every provider connector
@@ -83,6 +89,17 @@ func WithMaxTokens(maxTokens int64) Option {
 // WithTemperature sets sampling temperature.
 func WithTemperature(temperature float64) Option {
 	return func(c *config) { c.temperature = &temperature }
+}
+
+// WithReasoningEffort sets reasoning_effort on each request (for
+// example "none", "low" or "medium"; supported values are
+// model-specific and passed through as given). It is unset by
+// default, and an empty value leaves it unset, so current behaviour
+// does not change. Some reasoning models refuse function tools on
+// Chat Completions unless reasoning_effort is "none"; set that here
+// to use such a model with tools through this connector.
+func WithReasoningEffort(effort string) Option {
+	return func(c *config) { c.reasoningEffort = strings.TrimSpace(effort) }
 }
 
 // WithHTTPClient uses a custom HTTP client (timeouts, transport policy).
@@ -130,11 +147,12 @@ func New(apiKey, model string, opts ...Option) (*Client, error) {
 		sdkOpts = append(sdkOpts, option.WithHTTPClient(cfg.httpClient))
 	}
 	return &Client{
-		sdk:         sdk.NewClient(sdkOpts...),
-		model:       model,
-		maxTokens:   cfg.maxTokens,
-		temperature: cfg.temperature,
-		log:         l,
+		sdk:             sdk.NewClient(sdkOpts...),
+		model:           model,
+		maxTokens:       cfg.maxTokens,
+		temperature:     cfg.temperature,
+		reasoningEffort: cfg.reasoningEffort,
+		log:             l,
 	}, nil
 }
 
@@ -203,6 +221,9 @@ func (c *Client) params(req agent.Request) (sdk.ChatCompletionNewParams, error) 
 	}
 	if c.temperature != nil {
 		params.Temperature = param.NewOpt(*c.temperature)
+	}
+	if c.reasoningEffort != "" {
+		params.ReasoningEffort = shared.ReasoningEffort(c.reasoningEffort)
 	}
 	if req.System != "" {
 		params.Messages = append(params.Messages, sdk.SystemMessage(req.System))
