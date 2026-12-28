@@ -78,7 +78,8 @@ func (s *MemoryStore[K, V]) Set(ctx context.Context, key K, entry Entry[V]) erro
 // victim picks the next key to evict: expired entries first
 // (oldest first), then the oldest by StoredAt. Ties go to the
 // entry stored first. The caller holds s.mu and the store is
-// non-empty.
+// non-empty. The scan is linear in the store size per eviction,
+// which is fine at the sizes MaxEntries is meant to bound.
 func (s *MemoryStore[K, V]) victim() K {
 	var best K
 	var bestEntry memEntry[V]

@@ -95,8 +95,10 @@ type Config[K comparable, V any] struct {
 	Every time.Duration
 	// Timeout bounds one load or refresh, separate from the caller's
 	// context, so a hung source falls back quickly. A load runs
-	// detached from its callers, so without Timeout it runs until
-	// Load returns; set Timeout to bound detached work.
+	// detached from its callers: with Timeout it finishes within
+	// Timeout even after every caller has left, so its result is
+	// still stored; without Timeout it is cancelled once no caller
+	// is waiting on it any more.
 	Timeout time.Duration
 	// NotFound is a load error (matched with errors.Is) that evicts the
 	// key instead of falling back to the last good answer.
@@ -145,6 +147,13 @@ type call[V any] struct {
 	done chan struct{}
 	val  V
 	err  error
+	// waiters counts the callers still waiting on this load and
+	// cancel stops it; both are guarded by Cache.mu. Without a
+	// Timeout, the last waiter to leave cancels the load, so a
+	// Load that only stops on cancellation cannot run forever
+	// once nobody is waiting for its result.
+	waiters int
+	cancel  context.CancelFunc
 }
 
 // maxMissEntries bounds the remembered-miss memory; the oldest
@@ -265,15 +274,16 @@ func (c *Cache[K, V]) loadContext(ctx context.Context) (context.Context, context
 // detachedLoadContext is loadContext for a single-key load, which
 // runs in its own goroutine: always detached from the caller's
 // context, so a cancelled caller does not fail the others waiting
-// on the same load. Timeout bounds it when set; without Timeout
-// the load runs until Load returns, so set Timeout to bound
-// detached work. Refresh and Probe keep loadContext, so cancelling
-// Run or Ready still stops them when no Timeout is set.
+// on the same load. Timeout bounds it when set. Without Timeout
+// the returned cancel stops it when its last waiter leaves (see
+// load), so it never outlives everyone waiting on it. Refresh and
+// Probe keep loadContext, so cancelling Run or Ready still stops
+// them when no Timeout is set.
 func (c *Cache[K, V]) detachedLoadContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if c.cfg.Timeout > 0 {
 		return context.WithTimeout(context.WithoutCancel(ctx), c.cfg.Timeout)
 	}
-	return context.WithoutCancel(ctx), func() {}
+	return context.WithCancel(context.WithoutCancel(ctx))
 }
 
 func (c *Cache[K, V]) generation(key K) uint64 {
@@ -378,35 +388,47 @@ func (c *Cache[K, V]) Get(ctx context.Context, key K) (V, error) {
 // in its own goroutine owned by the cache, detached from every
 // caller's context and bounded by Timeout when set, so the leader
 // returns when its own context ends just like a follower, while
-// the load carries on and still stores its result.
+// the load carries on for the remaining waiters and still stores
+// its result. Without Timeout, the last waiter to leave cancels
+// the load: nobody is waiting for it, and a Load that only stops
+// on cancellation must not run forever. With Timeout the load is
+// left to finish within Timeout so its result is stored.
 func (c *Cache[K, V]) load(ctx context.Context, key K, fallback Entry[V], hasFallback bool) (V, error) {
 	c.mu.Lock()
 	inFlight, ok := c.calls[key]
 	if !ok {
-		inFlight = &call[V]{done: make(chan struct{})}
+		loadCtx, cancel := c.detachedLoadContext(ctx)
+		inFlight = &call[V]{done: make(chan struct{}), cancel: cancel}
 		c.calls[key] = inFlight
 		go func() {
-			inFlight.val, inFlight.err = c.doLoad(ctx, key, fallback, hasFallback)
+			defer cancel()
+			inFlight.val, inFlight.err = c.doLoad(loadCtx, key, fallback, hasFallback)
 			close(inFlight.done)
 			c.mu.Lock()
 			delete(c.calls, key)
 			c.mu.Unlock()
 		}()
 	}
+	inFlight.waiters++
 	c.mu.Unlock()
 	select {
 	case <-inFlight.done:
 		return inFlight.val, inFlight.err
 	case <-ctx.Done():
+		c.mu.Lock()
+		inFlight.waiters--
+		last := inFlight.waiters == 0
+		c.mu.Unlock()
+		if last && c.cfg.Timeout == 0 {
+			inFlight.cancel()
+		}
 		var zero V
 		return zero, ctx.Err()
 	}
 }
 
-func (c *Cache[K, V]) doLoad(ctx context.Context, key K, fallback Entry[V], hasFallback bool) (V, error) {
+func (c *Cache[K, V]) doLoad(loadCtx context.Context, key K, fallback Entry[V], hasFallback bool) (V, error) {
 	gen := c.generation(key)
-	loadCtx, cancel := c.detachedLoadContext(ctx)
-	defer cancel()
 	spanCtx, span := c.obs.Start(loadCtx, "cache.load",
 		common.StringAttr("cache.mode", c.cfg.Mode.String()))
 	start := c.now()

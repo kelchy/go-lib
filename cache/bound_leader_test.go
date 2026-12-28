@@ -325,6 +325,100 @@ func TestDetachedLoadBoundedByTimeout(t *testing.T) {
 	}
 }
 
+// Without Timeout, a load nobody is waiting on any more is
+// cancelled: a Load that only stops on cancellation must not run
+// forever once its only caller has left.
+func TestLoadCancelledWhenLastWaiterLeavesWithoutTimeout(t *testing.T) {
+	started := make(chan struct{})
+	loadDone := make(chan error, 1)
+	c := mustNew(t, cache.Config[string, string]{
+		Mode: cache.Fallback,
+		Load: func(ctx context.Context, _ string) (string, error) {
+			close(started)
+			<-ctx.Done()
+			loadDone <- ctx.Err()
+			return "", ctx.Err()
+		},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	getDone := make(chan error, 1)
+	go func() {
+		_, err := c.Get(ctx, "k")
+		getDone <- err
+	}()
+	<-started
+	cancel()
+	if err := <-getDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Get err = %v, want context.Canceled", err)
+	}
+	select {
+	case err := <-loadDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("load ctx err = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("load was not cancelled after its last waiter left")
+	}
+}
+
+// Without Timeout, a follower still waiting keeps the load alive
+// after the leader leaves; it is not cancelled until nobody waits.
+func TestFollowerKeepsLoadAliveWithoutTimeout(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	cancelled := make(chan struct{})
+	var once sync.Once
+	c := mustNew(t, cache.Config[string, string]{
+		Mode: cache.Fallback,
+		Load: func(ctx context.Context, _ string) (string, error) {
+			once.Do(func() { close(started) })
+			select {
+			case <-release:
+				return "v", nil
+			case <-ctx.Done():
+				close(cancelled)
+				return "", ctx.Err()
+			}
+		},
+	})
+	leaderCtx, cancel := context.WithCancel(context.Background())
+	leaderDone := make(chan error, 1)
+	go func() {
+		_, err := c.Get(leaderCtx, "k")
+		leaderDone <- err
+	}()
+	<-started
+	followerDone := make(chan string, 1)
+	go func() {
+		v, err := c.Get(context.Background(), "k")
+		if err != nil {
+			followerDone <- "err: " + err.Error()
+			return
+		}
+		followerDone <- v
+	}()
+	// Give the follower time to join the in-flight load.
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	if err := <-leaderDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("leader err = %v, want context.Canceled", err)
+	}
+	select {
+	case <-cancelled:
+		t.Fatal("load was cancelled while a follower was still waiting")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case v := <-followerDone:
+		if v != "v" {
+			t.Fatalf("follower = %q, want v", v)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("follower did not get the loaded value")
+	}
+}
+
 func TestRefreshWithTimeout(t *testing.T) {
 	c := mustNew(t, cache.Config[string, string]{
 		Mode:    cache.Periodic,

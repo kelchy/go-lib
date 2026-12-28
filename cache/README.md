@@ -60,9 +60,11 @@ The load runs in its own goroutine, detached from every caller's
 context: a caller whose context ends returns at once, leader
 included, while the load carries on for the others and still stores
 its result. `Timeout` bounds that detached load separate from the
-caller's context, so a hung source falls back quickly; without
-`Timeout` a detached load runs until `Load` returns, so set
-`Timeout` to bound detached work. Background refresh happens only
+caller's context, so a hung source falls back quickly, and with
+`Timeout` set the load finishes within it even after every caller
+has left. Without `Timeout`, the load is cancelled once no caller
+is waiting on it any more, so a `Load` that only stops on
+cancellation cannot run forever. Background refresh happens only
 in `Run`, which stops when its context is cancelled.
 
 `Ready` reports whether the cache can serve: an optional `Probe`
