@@ -78,6 +78,11 @@ harness, e := agent.New(model,
         agent.WithMemory(agentconvex.FromEnv()), // CONVEX_URL + CONVEX_DEPLOY_KEY
 )
 ```
+  `Message.ProviderData` is optional opaque provider data (`[]byte`, base64
+  in JSON), like `ToolCall.Signature` for an entire turn. The harness never
+  interprets it. Custom memory must round-trip it unchanged; in-memory and
+  Convex memory already do. Convex stores message JSON as a string, so its
+  existing schema and template need no migration and old messages still load.
 - Observability: plug an observer in and the harness emits `invoke_agent`,
   `chat` and `execute_tool` spans plus token/duration metrics, following
   the OpenTelemetry GenAI semantic conventions. The otel module's
@@ -137,7 +142,12 @@ harness, e := agent.New(model,
   signature with the first unsigned tool call of a turn — another
   provider's call, or one stored before signatures were carried — and
   Anthropic renames repeated tool-call IDs from other providers, with
-  their results.
+  their results. `agent/openai` additionally offers `WithResponsesAPI()`
+  for compatible Responses endpoints. It replays reasoning and message
+  phases from `Message.ProviderData` only for matching models, endpoint
+  hosts and unedited text/tool calls; other connectors ignore that field.
+  This lets a Responses primary fall back to Gemini, Anthropic or
+  Chat-mode OpenAI using the same history. See [openai/README.md](openai/README.md).
 ```
 primary, e := gemini.New("", "")
 backup, e := anthropic.New("", "")
