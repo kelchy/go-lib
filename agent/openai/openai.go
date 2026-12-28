@@ -7,7 +7,7 @@
 // OpenAI, or both is a constructor choice, not a harness change:
 //
 //	model, err := anthropic.New("", "claude-sonnet-4-5") // either
-//	model, err := openai.New("", "gpt-5")                // or
+//	model, err := openai.New("", "gpt-5.4-mini")                // or
 //	harness, err := agent.New(model, ...)                // same harness
 //
 // Chat Completions is used rather than the Responses API because its
@@ -43,7 +43,11 @@ import (
 
 // DefaultModel is the model New uses when model is empty, so a
 // project only names a model in code when it wants a different one.
-const DefaultModel = "gpt-5"
+// It defaults to no reasoning effort, so Chat Completions tool calls
+// work without extra options. Name a model explicitly for a stronger
+// or reasoning model, and in production generally: any default will
+// eventually be retired by the provider.
+const DefaultModel = "gpt-5.4-mini"
 
 // Client is an OpenAI-backed agent.Model. It is safe for concurrent
 // use; per-conversation state lives in the harness, not here.
