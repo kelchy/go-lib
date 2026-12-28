@@ -94,8 +94,9 @@ type Config[K comparable, V any] struct {
 	// Every is the refresh interval in Periodic mode.
 	Every time.Duration
 	// Timeout bounds one load or refresh, separate from the caller's
-	// context, so a hung source falls back quickly. Zero means loads
-	// are bounded only by the caller's context.
+	// context, so a hung source falls back quickly. A load runs
+	// detached from its callers, so without Timeout it runs until
+	// Load returns; set Timeout to bound detached work.
 	Timeout time.Duration
 	// NotFound is a load error (matched with errors.Is) that evicts the
 	// key instead of falling back to the last good answer.
@@ -115,6 +116,14 @@ type Config[K comparable, V any] struct {
 	// refresh, which keeps absent keys. It has no effect in other
 	// modes.
 	ReplaceOnRefresh bool
+	// MaxEntries bounds the default in-memory store: setting a new
+	// key into a full store first drops entries past their
+	// usefulness (older than the mode's TTL or MaxStale), then the
+	// oldest by StoredAt, observed as cache.result="evicted".
+	// Zero (the default) keeps today's unbounded store. A custom
+	// Store is unaffected; the redis store relies on Redis
+	// eviction.
+	MaxEntries int
 	// MissTTL remembers a NotFound load error for this long: a Get
 	// within that time returns the remembered error without calling
 	// Load. Zero (the default) keeps no miss memory. A Set, a
@@ -193,6 +202,9 @@ func New[K comparable, V any](cfg Config[K, V]) (*Cache[K, V], error) {
 	if cfg.MissTTL < 0 {
 		return nil, errors.New("cache: MissTTL must not be negative")
 	}
+	if cfg.MaxEntries < 0 {
+		return nil, errors.New("cache: MaxEntries must not be negative")
+	}
 	c := &Cache[K, V]{
 		cfg:    cfg,
 		store:  cfg.Store,
@@ -203,14 +215,18 @@ func New[K comparable, V any](cfg Config[K, V]) (*Cache[K, V], error) {
 		stored: map[K]struct{}{},
 		misses: map[K]miss{},
 	}
-	if c.store == nil {
-		c.store = NewMemoryStore[K, V]()
-	}
 	if c.obs == nil {
 		c.obs = common.NoopObserver{}
 	}
 	if c.now == nil {
 		c.now = time.Now
+	}
+	if c.store == nil {
+		c.store = newBoundedMemoryStore[K, V](cfg.MaxEntries, c.staleAfter(), c.now,
+			func(ctx context.Context, key K) {
+				c.untrack(key)
+				c.observe(ctx, "evicted")
+			})
 	}
 	return c, nil
 }
@@ -221,11 +237,43 @@ func (c *Cache[K, V]) observe(ctx context.Context, result string) {
 		common.StringAttr("cache.result", result))
 }
 
+// staleAfter is how long a stored entry stays useful, for eviction
+// order in the bounded in-memory store. Zero means entries never
+// expire for eviction: Fallback without MaxStale keeps its last good
+// answer indefinitely, and Periodic serves entries until refreshed.
+func (c *Cache[K, V]) staleAfter() time.Duration {
+	switch c.cfg.Mode {
+	case TTL:
+		if c.cfg.ServeStale && c.cfg.MaxStale > c.cfg.TTL {
+			return c.cfg.MaxStale
+		}
+		return c.cfg.TTL
+	case Fallback:
+		return c.cfg.MaxStale
+	default: // Periodic
+		return 0
+	}
+}
+
 func (c *Cache[K, V]) loadContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if c.cfg.Timeout > 0 {
 		return context.WithTimeout(context.WithoutCancel(ctx), c.cfg.Timeout)
 	}
 	return ctx, func() {}
+}
+
+// detachedLoadContext is loadContext for a single-key load, which
+// runs in its own goroutine: always detached from the caller's
+// context, so a cancelled caller does not fail the others waiting
+// on the same load. Timeout bounds it when set; without Timeout
+// the load runs until Load returns, so set Timeout to bound
+// detached work. Refresh and Probe keep loadContext, so cancelling
+// Run or Ready still stops them when no Timeout is set.
+func (c *Cache[K, V]) detachedLoadContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if c.cfg.Timeout > 0 {
+		return context.WithTimeout(context.WithoutCancel(ctx), c.cfg.Timeout)
+	}
+	return context.WithoutCancel(ctx), func() {}
 }
 
 func (c *Cache[K, V]) generation(key K) uint64 {
@@ -326,54 +374,57 @@ func (c *Cache[K, V]) Get(ctx context.Context, key K) (V, error) {
 	return c.load(ctx, key, entry, ok)
 }
 
-// load collapses concurrent loads of key into one leader load.
+// load collapses concurrent loads of key into one. The load runs
+// in its own goroutine owned by the cache, detached from every
+// caller's context and bounded by Timeout when set, so the leader
+// returns when its own context ends just like a follower, while
+// the load carries on and still stores its result.
 func (c *Cache[K, V]) load(ctx context.Context, key K, fallback Entry[V], hasFallback bool) (V, error) {
 	c.mu.Lock()
-	if inFlight, ok := c.calls[key]; ok {
-		c.mu.Unlock()
-		select {
-		case <-inFlight.done:
-			return inFlight.val, inFlight.err
-		case <-ctx.Done():
-			var zero V
-			return zero, ctx.Err()
-		}
+	inFlight, ok := c.calls[key]
+	if !ok {
+		inFlight = &call[V]{done: make(chan struct{})}
+		c.calls[key] = inFlight
+		go func() {
+			inFlight.val, inFlight.err = c.doLoad(ctx, key, fallback, hasFallback)
+			close(inFlight.done)
+			c.mu.Lock()
+			delete(c.calls, key)
+			c.mu.Unlock()
+		}()
 	}
-	leader := &call[V]{done: make(chan struct{})}
-	c.calls[key] = leader
 	c.mu.Unlock()
-
-	leader.val, leader.err = c.doLoad(ctx, key, fallback, hasFallback)
-	close(leader.done)
-
-	c.mu.Lock()
-	delete(c.calls, key)
-	c.mu.Unlock()
-	return leader.val, leader.err
+	select {
+	case <-inFlight.done:
+		return inFlight.val, inFlight.err
+	case <-ctx.Done():
+		var zero V
+		return zero, ctx.Err()
+	}
 }
 
 func (c *Cache[K, V]) doLoad(ctx context.Context, key K, fallback Entry[V], hasFallback bool) (V, error) {
 	gen := c.generation(key)
-	loadCtx, cancel := c.loadContext(ctx)
+	loadCtx, cancel := c.detachedLoadContext(ctx)
 	defer cancel()
 	spanCtx, span := c.obs.Start(loadCtx, "cache.load",
 		common.StringAttr("cache.mode", c.cfg.Mode.String()))
 	start := c.now()
 	val, err := c.cfg.Load(spanCtx, key)
-	c.obs.Histogram(ctx, "cache.load.duration", c.now().Sub(start).Seconds(),
+	c.obs.Histogram(loadCtx, "cache.load.duration", c.now().Sub(start).Seconds(),
 		common.StringAttr("cache.mode", c.cfg.Mode.String()))
 	if err == nil {
 		common.SetSpanStatus(span, common.SpanStatusSuccess)
 		span.End()
 		if c.generation(key) == gen {
-			_ = c.store.Set(ctx, key, Entry[V]{Value: val, StoredAt: c.now()})
+			_ = c.store.Set(loadCtx, key, Entry[V]{Value: val, StoredAt: c.now()})
 			c.track(key)
 		}
 		c.clearMiss(key)
 		c.mu.Lock()
 		c.loaded = true
 		c.mu.Unlock()
-		c.observe(ctx, "load")
+		c.observe(loadCtx, "load")
 		return val, nil
 	}
 	span.RecordError(err)
@@ -384,26 +435,26 @@ func (c *Cache[K, V]) doLoad(ctx context.Context, key K, fallback Entry[V], hasF
 		// A Set or Delete that raced the load is newer than its
 		// result: never evict or remember a miss over it.
 		if c.generation(key) != gen {
-			if entry, ok, getErr := c.store.Get(ctx, key); getErr == nil && ok {
-				c.observe(ctx, "fallback")
+			if entry, ok, getErr := c.store.Get(loadCtx, key); getErr == nil && ok {
+				c.observe(loadCtx, "fallback")
 				return entry.Value, nil
 			}
 			var zero V
 			return zero, err
 		}
-		_ = c.store.Delete(ctx, key)
+		_ = c.store.Delete(loadCtx, key)
 		c.untrack(key)
 		if c.cfg.MissTTL > 0 {
 			c.rememberMiss(key, err)
 		}
-		c.observe(ctx, "not_found")
+		c.observe(loadCtx, "not_found")
 		var zero V
 		return zero, err
 	}
 	// A Set or Delete that raced the load is newer than its result.
 	if c.generation(key) != gen {
-		if entry, ok, getErr := c.store.Get(ctx, key); getErr == nil && ok {
-			c.observe(ctx, "fallback")
+		if entry, ok, getErr := c.store.Get(loadCtx, key); getErr == nil && ok {
+			c.observe(loadCtx, "fallback")
 			return entry.Value, nil
 		}
 		var zero V
@@ -411,14 +462,14 @@ func (c *Cache[K, V]) doLoad(ctx context.Context, key K, fallback Entry[V], hasF
 	}
 	if hasFallback && (c.cfg.Mode == Fallback || c.cfg.ServeStale) {
 		if c.cfg.MaxStale > 0 && c.now().Sub(fallback.StoredAt) > c.cfg.MaxStale {
-			c.observe(ctx, "stale_refused")
+			c.observe(loadCtx, "stale_refused")
 			var zero V
 			return zero, err
 		}
-		c.observe(ctx, "fallback")
+		c.observe(loadCtx, "fallback")
 		return fallback.Value, nil
 	}
-	c.observe(ctx, "load_error")
+	c.observe(loadCtx, "load_error")
 	var zero V
 	return zero, err
 }
@@ -459,8 +510,7 @@ func (c *Cache[K, V]) Delete(ctx context.Context, key K) error {
 // Run refreshes the cache immediately and then every Config.Every,
 // until ctx is cancelled, when it returns nil. A failed refresh keeps
 // the last good copy and the loop continues. Run is owned by the
-// caller; the cache starts no detached goroutines. It is only valid
-// in Periodic mode.
+// caller. It is only valid in Periodic mode.
 func (c *Cache[K, V]) Run(ctx context.Context) error {
 	if c.cfg.Mode != Periodic {
 		return errors.New("cache: Run is only valid in Periodic mode")
