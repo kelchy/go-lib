@@ -64,55 +64,77 @@ Opt-in, like the agent harness: plug the `otel` singleton (or any
 `common.Observer`) in with `SetObserver` and every request emits a server
 span (named by method, with `http.route`, `http.response.status_code` and
 error status on 5xx/panics) plus an `http.server.request.duration`
-histogram in seconds. Incoming `traceparent`/`tracestate`/`baggage`
-headers are dropped by default: each request starts a new root span
-(unless the request context already holds a span) and the sampler
-applies its own ratio, so a client cannot force sampling or choose the
-trace ID. That is the safe default for a public listener. Only on a
-listener whose callers are your own services — an internal port, never
-a public one — set `TrustIncomingTraceContext` at construction to
-continue the caller's trace and keep distributed traces joined up.
-Note the change in v0.5.0: incoming trace context is no longer
-continued unless opted in, so a service whose in-cluster callers send
-`traceparent` sees its traces split until it sets the option. Headers,
-query strings and bodies are never recorded, and log-skip paths (`/` by
-default) are not observed. Without an observer nothing is emitted and
-no OpenTelemetry dependency is imported.
+histogram in seconds. Headers, query strings and bodies are never
+recorded, and log-skip paths (`/` by default) are not observed. Without
+an observer nothing is emitted and no OpenTelemetry dependency is
+imported.
 
-Trust is per listener, not a list of named services: there is no
-allowlist to add a service to. A service is trusted by reaching the
-internal listener, so keep that port reachable only by your own
-services (cluster-internal, off the load balancer) and serve public
-traffic from a separate router that leaves the option off:
+Incoming `traceparent`/`tracestate`/`baggage` headers are trusted only
+from internal sources by default: loopback and private addresses
+(RFC 1918, IPv6 unique-local; link-local is not trusted). Your own
+services calling over the private network keep their distributed traces
+joined up with no configuration. From any other source the headers are
+dropped, the request starts a new root span (unless the request context
+already holds a span) and the sampler applies its own ratio, so a public
+client cannot force sampling or choose the trace ID. Note the change in
+v0.5.0: before it, incoming trace context was continued from everyone.
+
+The source checked is the resolved client IP (see Client IP below): the
+TCP peer, or the `X-Forwarded-For` client when the peer is declared in
+`TrustedProxies`. Behind a load balancer or ingress you must declare it,
+or the check sees the proxy's private address and trusts every client
+behind it. Declare the proxy range narrowly: a client address inside
+that range is treated as another proxy hop, stays unresolved and is
+dropped (fail-closed). `X-Forwarded-For` from an undeclared peer is
+never read, so a direct client cannot spoof an internal source:
 
 ```go
 obs, _ := otel.New("") // OTEL_EXPORTER_OTLP_ENDPOINT
 defer obs.Shutdown(context.Background())
 
-// public listener: option omitted, incoming trace context dropped
-public, _ := server.NewWithOptions(&server.Options{})
-public.SetObserver(obs)
-public.Get("/welcome", welcome)
-go public.Run("http", ":8080")
-
-// internal listener: only your own services can reach :8081, so
-// trust their trace context and keep distributed traces joined up
-internal, _ := server.NewWithOptions(&server.Options{
-	TrustIncomingTraceContext: true,
+// no trace option needed: internal callers are trusted, public
+// clients have their trace context dropped. TrustedProxies declares
+// the load balancer in front, so the check sees the real client
+rtr, _ := server.NewWithOptions(&server.Options{
+	TrustedProxies: []string{"10.0.0.0/8"}, // your load balancer / ingress range
 })
-internal.SetObserver(obs)
-internal.Get("/internal/welcome", welcome)
-internal.Run("http", ":8081")
+rtr.SetObserver(obs)
+rtr.Get("/welcome", welcome)
+rtr.Run("http", ":8080")
+```
+
+Developers can override the trusted sources with `TrustedTraceSources`
+(CIDR prefixes or single IPs; an invalid entry is a constructor error):
+an empty slice drops trace context from everyone, a custom list trusts
+only those sources, and trusting everyone is possible but dangerous on a
+public listener:
+
+```go
+// drop incoming trace context from everyone
+dropAll, _ := server.NewWithOptions(&server.Options{
+	TrustedTraceSources: []string{},
+})
+
+// trust only one partner network, not even private addresses
+partner, _ := server.NewWithOptions(&server.Options{
+	TrustedTraceSources: []string{"203.0.113.0/24"},
+})
+
+// trust everyone: any client can force sampling and choose the
+// trace ID. Never on a public listener
+trustAll, _ := server.NewWithOptions(&server.Options{
+	TrustedTraceSources: []string{"0.0.0.0/0", "::/0"},
+})
 ```
 
 The caller side needs no trust option: an `http/client` with the same
-observer injects `traceparent` into outgoing requests, and the
-internal listener above continues that trace:
+observer injects `traceparent` into outgoing requests, and a server
+that trusts the caller's source continues that trace:
 
 ```go
 c, _ := client.New()
 c.SetObserver(obs) // same otel singleton as the server
-res := c.Get(ctx, "http://orders.internal:8081/internal/welcome", nil, nil)
+res := c.Get(ctx, "http://orders.internal:8080/welcome", nil, nil)
 ```
 
 ### Client IP

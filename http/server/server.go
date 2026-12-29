@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"net/netip"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/cors"
@@ -14,14 +15,14 @@ type ChiRouter = chi.Router
 
 // Router - initialized instance
 type Router struct {
-	Engine      *chi.Mux
-	log         log.Log
-	logRequest  bool
-	logSkipPath []string
-	shutdown    *shutdown
-	timeouts    *Timeouts
-	observer    common.Observer
-	trustTrace  bool
+	Engine       *chi.Mux
+	log          log.Log
+	logRequest   bool
+	logSkipPath  []string
+	shutdown     *shutdown
+	timeouts     *Timeouts
+	observer     common.Observer
+	traceSources []netip.Prefix
 }
 
 // CorsOptions takes in the options for CORS
@@ -52,15 +53,27 @@ type Options struct {
 	// Empty (the default) trusts no forwarded header: the client IP
 	// is the TCP peer address (RemoteAddr) only.
 	TrustedProxies []string
-	// TrustIncomingTraceContext continues the caller's trace from
-	// incoming traceparent/tracestate (and baggage) headers. False
-	// (the default) drops them: every request starts a new root span
-	// (unless the request context already holds a span) and the
-	// sampler applies its own ratio, so a client cannot force
-	// sampling or choose the trace ID. Set it only on a listener
-	// whose callers are your own services, such as an internal port,
-	// never on a public one.
-	TrustIncomingTraceContext bool
+	// TrustedTraceSources lists the source addresses, as CIDR
+	// prefixes ("10.0.0.0/8") or single IPs, whose incoming
+	// traceparent/tracestate (and baggage) headers are continued.
+	// Nil (the default) trusts internal sources only: loopback and
+	// private addresses (RFC 1918, IPv6 unique-local; link-local is
+	// not trusted). Any other source has its trace context dropped:
+	// the request starts a new root span (unless the request context
+	// already holds a span) and the sampler applies its own ratio,
+	// so a public client cannot force sampling or choose the trace
+	// ID. A non-nil empty slice drops trace context from everyone;
+	// a custom list trusts only those sources; []string{"0.0.0.0/0",
+	// "::/0"} trusts everyone and is dangerous on a public listener.
+	//
+	// The source checked is the resolved client IP (see ClientIP):
+	// the TCP peer, or the X-Forwarded-For client when the peer is
+	// declared in TrustedProxies. Behind a load balancer or ingress
+	// you must declare it in TrustedProxies, or the check sees the
+	// proxy's private address and trusts every client behind it.
+	// Declare the proxy range narrowly: a client inside it is
+	// treated as another proxy hop, stays unresolved and is dropped.
+	TrustedTraceSources []string
 }
 
 // NewWithCorsOptions - constructor function to initialize with cors options
@@ -82,6 +95,13 @@ func NewWithOptions(options *Options) (*Router, error) {
 	if e != nil {
 		return &rtr, e
 	}
+	if options.TrustedTraceSources != nil {
+		sources, e := parsePrefixes("trusted trace source", options.TrustedTraceSources)
+		if e != nil {
+			return &rtr, e
+		}
+		rtr.traceSources = sources
+	}
 
 	l, e := log.New("")
 	if e != nil {
@@ -89,7 +109,6 @@ func NewWithOptions(options *Options) (*Router, error) {
 	}
 	rtr.log = l
 	rtr.logRequest = true
-	rtr.trustTrace = options.TrustIncomingTraceContext
 	rtr.shutdown = &shutdown{timeout: DefaultShutdownTimeout}
 
 	// by default middleware don't log root path which is
