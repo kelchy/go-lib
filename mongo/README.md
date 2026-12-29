@@ -175,5 +175,61 @@ streaming replies without a new command emit none either.
 
 Command bodies, filters, replies, document values, collection names, connection
 URIs, credentials and error messages (including `errmsg`, `keyValue` and
-`keyPattern`) are never sent to the observer. Library logs follow the safe error
-logging policy above.
+`keyPattern`) are never sent to the observer. The existing logger is unchanged.
+
+## Callback transactions
+
+`WithTransaction(ctx, fn)` uses snapshot read concern, majority write concern,
+and primary reads (also when the client URI prefers secondaries). A replica set
+or sharded cluster is required. The legacy `Transaction` API is unchanged.
+
+```go
+import (
+    "context"
+    "errors"
+    "time"
+
+    "github.com/kelchy/go-lib/mongo"
+)
+
+func reserve(parent context.Context, client mongo.Client, id string) error {
+    ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+    defer cancel()
+    return client.WithTransaction(ctx, func(ctx context.Context) error {
+        // Re-read and re-check on every attempt.
+        result, err := client.FindOne(ctx, "inventory", map[string]any{"_id": id}, nil)
+        if err != nil { return err }
+        var item struct { Available int `bson:"available"` }
+        if err := result.Decode(&item); err != nil { return err }
+        if item.Available < 1 { return errors.New("out of stock") }
+        updated, err := client.UpdateOneResult(ctx, "inventory",
+            map[string]any{"_id": id, "available": item.Available},
+            map[string]any{"$inc": map[string]any{"available": -1}}, nil)
+        if err != nil { return err }
+        if updated.MatchedCount == 0 { return errors.New("inventory changed") }
+        return nil
+    })
+}
+```
+
+The callback can run more than once: do not perform side effects outside the
+database. Always use the context passed to the callback; the outer context runs
+operations outside the transaction. Derived contexts, including `SetContext`,
+preserve the session. `FSset` and `FSget` create their own background contexts
+and do not participate. Do not swallow a database error inside the callback:
+return it so the driver can abort or retry. Returned errors retain their types
+and labels for `errors.Is`, `errors.As`, and driver retry decisions. Existing
+methods retain their logging behavior.
+
+With driver v2.4.2, the retry budget is about 120 seconds, even without a caller
+deadline; it is checked after failures and is not a hard limit on one callback
+run. A deadline limits database operations and stops further callback attempts.
+Before each attempt this helper checks the context: cancellation or expiry then
+returns `ctx.Err()` (matching `context.Canceled` or `context.DeadlineExceeded`),
+which can replace the previous transient error. An already-cancelled context
+never invokes the callback. A nil callback returns an error.
+
+The driver ignores the caller's deadline and cancellation during commit and
+abort, so these can finish after the deadline and a successful commit can still
+return nil. A callback that ignores its context is not interrupted. The session
+is always ended, including when the callback panics; the panic propagates.
