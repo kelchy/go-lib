@@ -96,7 +96,7 @@ and releases independently (see [Releases](#releases)).
 |---|---|
 | [`http/server`](http/server/README.md) | HTTP router/server with middleware, CORS, static files, h2c, graceful shutdown with draining, connection timeouts, opt-in observability (incoming trace context trusted from internal/private sources by default, dropped from public clients, overridable), spoof-proof client IP (RemoteAddr by default, opt-in trusted-proxy X-Forwarded-For). |
 | [`http/client`](http/client/README.md) | HTTP client with rate limiting, optional response size limits, and opt-in observability (client spans, duration histogram, trace propagation). |
-| [`mongo`](mongo/README.md) | MongoDB wrapper with ObjectID helpers, driver-free index and atomic claim options, field projection on reads, plus optional command spans and duration metrics. |
+| [`mongo`](mongo/README.md) | MongoDB wrapper with ObjectID helpers, driver-free index and atomic claim options, field projection on reads, callback transactions, plus optional command spans and duration metrics. |
 | [`redis`](redis/README.md) | Redis client: get/set with TTL, keys, distributed lock/unlock, TLS client certificates. |
 | [`convex`](convex/README.md) | Convex HTTP API client: call deployed query/mutation/action functions, with optional pub/sub for session-owner messages and opt-in per-call observability through `common.Observer` (client span + `convex.call.duration` histogram, no args or secrets recorded). |
 | [`rmq/publisher`](rmq/publisher/README.md) | RabbitMQ publisher, simpler and safer than the raw client. |
@@ -109,7 +109,7 @@ and releases independently (see [Releases](#releases)).
 
 | Module | Purpose |
 |---|---|
-| [`otel`](otel/README.md) | OpenTelemetry singleton: one client owns tracer/meter providers and the OTLP/HTTP exporter, plugs into every go-lib observer hook, trace context IDs, counters, optional Prometheus scrape endpoint. |
+| [`otel`](otel/README.md) | OpenTelemetry singleton: one client owns tracer/meter providers and the OTLP/HTTP exporter, plugs into every go-lib observer hook, trace context IDs, counters, failed-export handler, optional Prometheus scrape endpoint. |
 | [`common`](common/README.md) | Shared contracts, notably `common.Observer` — the dependency-free observability interface packages accept, so cores import no OpenTelemetry. |
 | [`log`](log/README.md) | Scoped structured logging used across go-lib (`AGENT_*`, `OTEL_*`, …), plain or JSON. |
 
@@ -135,6 +135,10 @@ raw paths are never recorded; agent content capture is off by default.
 Metrics push over OTLP, or expose `obs.PrometheusHandler()` at `/metrics`
 for Prometheus/Alloy scraping with `otel.WithPrometheus()` — traces still
 push. Skip the singleton entirely and your build imports no OpenTelemetry.
+
+Use `obs.StartRoot(ctx, "work")` to start a new trace while keeping the
+request's deadline and cancellation. Use `otel.IsRecording(ctx)` to check
+whether the current span can still accept data.
 
 ## Requirements
 
