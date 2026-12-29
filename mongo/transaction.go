@@ -4,12 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/kelchy/go-lib/common"
 	"github.com/kelchy/go-lib/log"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/x/mongo/driver"
+	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/auth"
+	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/topology"
 )
 
 /*
@@ -47,6 +52,14 @@ import (
 
 // Transaction - creates a transaction
 func (client Client) Transaction(actions []map[string]interface{}, timeout int) (interface{}, error) {
+	return client.transaction(actions, timeout, func() (*mongo.Session, error) {
+		return client.Connection.StartSession()
+	})
+}
+
+// Keep the session factory explicit so the otherwise unreachable driver session
+// creation failure can be tested without changing driver internals.
+func (client Client) transaction(actions []map[string]interface{}, timeout int, startSession func() (*mongo.Session, error)) (interface{}, error) {
 	// validate operations first
 	for _, action := range actions {
 		if !common.SliceHasString(Operations, action["operation"].(string)) {
@@ -57,14 +70,14 @@ func (client Client) Transaction(actions []map[string]interface{}, timeout int) 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
 	defer cancel()
 
-	sess, err := client.Connection.StartSession()
+	sess, err := startSession()
 	if err != nil {
-		client.log.Error("MONGO_TRANSACTION", err)
+		client.log.Error("MONGO_TRANSACTION", safeLogError("transaction", "", err))
 		return nil, err
 	}
 	defer sess.EndSession(ctx)
 
-	// Suppress the write methods' raw-error logs only inside this transaction.
+	// Suppress nested write logs only inside this transaction.
 	// Keep the original logger for the safe transaction diagnostics below.
 	writer := client
 	writer.log, _ = log.New("empty")
@@ -80,7 +93,7 @@ func (client Client) Transaction(actions []map[string]interface{}, timeout int) 
 				// keys used in action object: filter, update
 				count, err := writer.UpdateOne(sessCtx, collection, action["filter"], action["update"], nil)
 				if err != nil {
-					client.log.Error("MONGO_TRANSACTION_UPDATEONE", fmt.Errorf("operation=%s collection=%s error=%s", action["operation"], collection, transactionErrorType(err)))
+					client.log.Error("MONGO_TRANSACTION_UPDATEONE", fmt.Errorf("operation=%s collection=%s error=%s", "updateOne", collection, errorType(err, false)))
 					// Use context.Background() to ensure that the commit can complete successfully even if the context passed to
 					// mongo.WithSession is changed to have a timeout.
 					_ = sess.AbortTransaction(context.Background())
@@ -94,7 +107,7 @@ func (client Client) Transaction(actions []map[string]interface{}, timeout int) 
 				// keys used in action object: filter, update
 				count, err := writer.UpdateMany(sessCtx, collection, action["filter"], action["update"])
 				if err != nil {
-					client.log.Error("MONGO_TRANSACTION_UPDATEMANY", fmt.Errorf("operation=%s collection=%s error=%s", action["operation"], collection, transactionErrorType(err)))
+					client.log.Error("MONGO_TRANSACTION_UPDATEMANY", fmt.Errorf("operation=%s collection=%s error=%s", "updateMany", collection, errorType(err, false)))
 					// Use context.Background() to ensure that the commit can complete successfully even if the context passed to
 					// mongo.WithSession is changed to have a timeout.
 					_ = sess.AbortTransaction(context.Background())
@@ -108,7 +121,7 @@ func (client Client) Transaction(actions []map[string]interface{}, timeout int) 
 				// keys used in action object: doc
 				id, err := writer.InsertOne(sessCtx, collection, action["doc"])
 				if err != nil {
-					client.log.Error("MONGO_TRANSACTION_INSERTONE", fmt.Errorf("operation=%s collection=%s error=%s", action["operation"], collection, transactionErrorType(err)))
+					client.log.Error("MONGO_TRANSACTION_INSERTONE", fmt.Errorf("operation=%s collection=%s error=%s", "insertOne", collection, errorType(err, false)))
 					// Use context.Background() to ensure that the commit can complete successfully even if the context passed to
 					// mongo.WithSession is changed to have a timeout.
 					_ = sess.AbortTransaction(context.Background())
@@ -124,7 +137,7 @@ func (client Client) Transaction(actions []map[string]interface{}, timeout int) 
 				docs, _ := action["docs"].([]interface{})
 				count, ids, err := writer.InsertMany(sessCtx, collection, docs, ordered)
 				if err != nil {
-					client.log.Error("MONGO_TRANSACTION_INSERTMANY", fmt.Errorf("operation=%s collection=%s error=%s", action["operation"], collection, transactionErrorType(err)))
+					client.log.Error("MONGO_TRANSACTION_INSERTMANY", fmt.Errorf("operation=%s collection=%s error=%s", "insertMany", collection, errorType(err, false)))
 					// Use context.Background() to ensure that the commit can complete successfully even if the context passed to
 					// mongo.WithSession is changed to have a timeout.
 					_ = sess.AbortTransaction(context.Background())
@@ -143,9 +156,39 @@ func (client Client) Transaction(actions []map[string]interface{}, timeout int) 
 	return result, err
 }
 
-// transactionErrorType reads only codes and fixed classifications, never error
-// messages, documents, write requests or server-provided code names.
-func transactionErrorType(err error) string {
+// errorType reads only codes and typed causes, never error text or code names.
+// Detailed kinds apply to direct calls; transactions retain their established kinds.
+func errorType(err error, detailed bool) string {
+	if detailed {
+		var authentication *auth.Error
+		var command mongo.CommandError
+		var server driver.Error
+		switch {
+		case errors.As(err, &authentication):
+			return "authentication_failed"
+		case errors.As(err, &command) && command.Code == 18, errors.As(err, &server) && server.Code == 18:
+			return "authentication_failed"
+		case errors.Is(err, syscall.ECONNREFUSED):
+			return "connection_refused"
+		}
+		// ServerSelectionError unwraps its timeout, not its servers' LastError.
+		// Inspect only typed causes in that snapshot, never its topology string.
+		var selection topology.ServerSelectionError
+		if errors.As(err, &selection) {
+			for _, server := range selection.Desc.Servers {
+				kind := errorType(server.LastError, true)
+				if kind == "authentication_failed" || kind == "connection_refused" {
+					return kind
+				}
+			}
+		}
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			return "not_found"
+		case errors.Is(err, os.ErrPermission):
+			return "permission"
+		}
+	}
 	switch {
 	case errors.Is(err, context.Canceled):
 		return "canceled"
@@ -179,4 +222,12 @@ func transactionErrorType(err error) string {
 		return strconv.FormatInt(int64(command.Code), 10)
 	}
 	return "unknown"
+}
+
+// Only fixed operation labels and collection names may be passed here.
+func safeLogError(operation, collection string, err error) error {
+	if collection == "" {
+		return fmt.Errorf("operation=%s error=%s", operation, errorType(err, true))
+	}
+	return fmt.Errorf("operation=%s collection=%s error=%s", operation, collection, errorType(err, true))
 }

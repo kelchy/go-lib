@@ -77,17 +77,17 @@ func TestTransactionFailureLogs(t *testing.T) {
 				direct, _ := mockMongo(t, reply)
 				baseline := Client{Connection: direct, Db: direct.Database("test"), log: logger}
 				var want error
-				directLog := stderr(t, func() { want = transactionWrite(baseline, action) })
-				// Direct writes retain their existing raw-error logging and duplicate policy.
+				directLog := logOutput(t, func() { want = transactionWrite(baseline, action) })
+				// Direct writes retain their duplicate policy and use safe diagnostics.
 				wantDirectLog := failure.code != 11000 || operation == "insertMany" || operation == "updateMany"
-				if strings.Contains(directLog, "errmsg-marker") != wantDirectLog {
+				if strings.Contains(directLog, "operation="+operation) != wantDirectLog || strings.Contains(directLog, "errmsg-marker") {
 					t.Fatalf("direct write logging changed: %s", directLog)
 				}
 				connection, deployment := mockMongo(t, reply, bson.D{{Key: "ok", Value: 1}})
 				c := Client{Connection: connection, Db: connection.Database("test"), log: logger}
 				var got error
 				var result interface{}
-				logged := stderr(t, func() { result, got = c.Transaction([]map[string]interface{}{action}, 10) })
+				logged := logOutput(t, func() { result, got = c.Transaction([]map[string]interface{}{action}, 10) })
 				if got == nil || want == nil || reflect.TypeOf(got) != reflect.TypeOf(want) || got.Error() != want.Error() {
 					t.Fatalf("returned error = %T %v, want %T %v", got, got, want, want)
 				}
@@ -102,7 +102,7 @@ func TestTransactionFailureLogs(t *testing.T) {
 				if len(result.([]interface{})) != 0 {
 					t.Fatalf("failed transaction result = %v", result)
 				}
-				// Check all stderr, including the nested write method's log and stack.
+				// Check both output streams, including nested write logs and stacks.
 				for _, marker := range []string{"document-marker", "filter-marker", "update-marker", "errmsg-marker", "key-value-marker", "key-pattern-marker"} {
 					if strings.Contains(logged, marker) {
 						t.Errorf("stderr leaked %s: %s", marker, logged)
@@ -117,8 +117,8 @@ func TestTransactionFailureLogs(t *testing.T) {
 					t.Errorf("nested write logged: %s", logged)
 				}
 				deployment.AddResponses(reply)
-				afterLog := stderr(t, func() { _ = transactionWrite(c, action) })
-				if strings.Contains(afterLog, "errmsg-marker") != wantDirectLog {
+				afterLog := logOutput(t, func() { _ = transactionWrite(c, action) })
+				if strings.Contains(afterLog, "operation="+operation) != wantDirectLog || strings.Contains(afterLog, "errmsg-marker") {
 					t.Fatalf("transaction changed original client's logger: %s", afterLog)
 				}
 			})
@@ -131,7 +131,7 @@ func TestTransactionTimeoutLog(t *testing.T) {
 	logger, _ := log.New("standard")
 	c := Client{Connection: connection, Db: connection.Database("test"), log: logger}
 	var err error
-	logged := stderr(t, func() { _, err = c.Transaction([]map[string]interface{}{transactionAction("insertOne")}, 0) })
+	logged := logOutput(t, func() { _, err = c.Transaction([]map[string]interface{}{transactionAction("insertOne")}, 0) })
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(logged, "error=timeout") || strings.Contains(logged, "document-marker") {
 		t.Fatalf("Transaction timeout = %v, stderr: %s", err, logged)
 	}
@@ -158,7 +158,7 @@ func TestTransactionErrorType(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			// Wrapped errors must retain the same safe classification.
 			for _, err := range []error{tt.err, fmt.Errorf("wrapper-marker: %w", tt.err)} {
-				if got := transactionErrorType(err); got != tt.want {
+				if got := errorType(err, false); got != tt.want {
 					t.Fatalf("transactionErrorType() = %q, want %q", got, tt.want)
 				}
 			}
@@ -220,7 +220,7 @@ func TestTransactionResultsAndAbort(t *testing.T) {
 			logger, _ := log.New("standard")
 			c := Client{Connection: connection, Db: connection.Database("test"), log: logger}
 			var result interface{}
-			logged := stderr(t, func() { result, err = c.Transaction(actions, 10) })
+			logged := logOutput(t, func() { result, err = c.Transaction(actions, 10) })
 			if (failure == "" && err != nil) || (failure != "" && !IsDuplicateKeyError(err)) {
 				t.Fatalf("Transaction() error = %v", err)
 			}
