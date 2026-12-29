@@ -17,6 +17,19 @@ type D = bson.D
 // E is one element of a D.
 type E = bson.E
 
+// ObjectID is a BSON ObjectID, re-exported for callers that use MongoDB IDs.
+type ObjectID = bson.ObjectID
+
+// NewObjectID returns a new BSON ObjectID.
+func NewObjectID() ObjectID {
+	return bson.NewObjectID()
+}
+
+// ObjectIDFromHex parses a hexadecimal BSON ObjectID.
+func ObjectIDFromHex(s string) (ObjectID, error) {
+	return bson.ObjectIDFromHex(s)
+}
+
 // Key is one ordered index or sort key. Order is 1 for ascending and -1 for
 // descending.
 type Key struct {
