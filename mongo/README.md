@@ -53,6 +53,22 @@ Mongo, e := mongo.New(uri)
                 // nothing to claim
         }
 ```
+- Find a document by the hexadecimal ID returned from InsertOne
+```
+        insertedID, e := Mongo.InsertOne(ctx, "users", user)
+        if e != nil {
+                return e
+        }
+        id, e := mongo.ObjectIDFromHex(insertedID.(string))
+        if e != nil {
+                return e
+        }
+        result, e := Mongo.FindOne(ctx, "users", map[string]interface{}{"_id": id}, nil)
+        if e != nil {
+                return e
+        }
+        e = result.Decode(&user)
+```
 - Insert file in gridFS
 ```
         filesize, e := Mongo.FSset("/tmp/cdr.csv")
