@@ -85,14 +85,14 @@ func newClientWithOptions(ctx context.Context, uri string, requireDatabase bool,
 
 	conn, err := mongo.Connect(clientOptions.ApplyURI(uri))
 	if err != nil {
-		l.Error("MONGO_NEW", err)
+		l.Error("MONGO_NEW", safeLogError("connect", "", err))
 		return client, err
 	}
 	client.URI = uri
 	client.Connection = conn
 
 	if err = conn.Ping(ctx, readpref.Primary()); err != nil {
-		l.Error("MONGO_PING", err)
+		l.Error("MONGO_PING", safeLogError("ping", "", err))
 		_ = conn.Disconnect(context.Background())
 		return client, err
 	}
@@ -119,7 +119,7 @@ func (client Client) CreateTTLIndex(ctx context.Context, collection, field strin
 		Options: options.Index().SetExpireAfterSeconds(expireAfterSeconds),
 	})
 	if err != nil {
-		client.log.Error("MONGO_CREATE_TTL_INDEX", err)
+		client.log.Error("MONGO_CREATE_TTL_INDEX", safeLogError("createTTLIndex", collection, err))
 	}
 	return err
 }
@@ -134,7 +134,7 @@ func (client Client) CreateIndex(ctx context.Context, colname string, keys inter
 		Options: opts,
 	})
 	if err != nil {
-		client.log.Error("MONGO_CREATE_INDEX", err)
+		client.log.Error("MONGO_CREATE_INDEX", safeLogError("createIndex", colname, err))
 	}
 	return name, err
 }

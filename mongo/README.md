@@ -114,11 +114,22 @@ Mongo, e := mongo.New(uri)
    response, err := mongoClient.Transaction(actions, 10)
 ```
 
-Failed transaction writes log only the operation, collection name and a numeric
-server error code or fixed error kind (`canceled`, `timeout`, `network`, `write`
-or `unknown`). Documents, filters, updates and raw error messages are omitted,
-including from the nested write methods. Returned errors are unchanged. Direct
-write calls outside a transaction retain their existing logging behavior.
+All library error logs keep their scope names and include only a fixed operation,
+collection name where applicable, and a numeric error code or fixed error kind.
+Documents, filters, updates, server code names, raw error messages, hostnames,
+file names and file paths are omitted. Nested transaction write logs remain
+suppressed, and expected outcomes such as `ErrNoDocuments` keep their existing
+logging policy.
+
+Connect and ping logs distinguish `authentication_failed`, `connection_refused`
+and `host_not_found` (typed DNS lookup failures indicating a missing host)
+when the driver retains typed causes, including server-selection snapshots;
+otherwise they use kinds such as `timeout` or `unknown`. Text-only causes cannot
+be distinguished safely. File reads use `not_found` or `permission` when available.
+Existing transaction classifications and command telemetry values are unchanged.
+
+Upgrade note (v1.7.1): logs are less detailed. Returned errors are unchanged and
+still contain the full detail; callers control how they handle that detail.
 
 ## Optional command telemetry
 

@@ -29,7 +29,7 @@ func (client Client) InsertMany(ctx context.Context, colname string, docs []inte
 	*/
 	result, e := col.InsertMany(ctx, docs, opts)
 	if e != nil {
-		client.log.Error("MONGO_INSERTMANY", e)
+		client.log.Error("MONGO_INSERTMANY", safeLogError("insertMany", colname, e))
 		return 0, nil, e
 	}
 	res := []interface{}{}
@@ -56,7 +56,7 @@ func (client Client) InsertOne(ctx context.Context, colname string, doc interfac
 	if e != nil {
 		// a duplicate key is returned but not logged: callers use it to detect an insert race
 		if !expected(e) {
-			client.log.Error("MONGO_INSERTONE", e)
+			client.log.Error("MONGO_INSERTONE", safeLogError("insertOne", colname, e))
 		}
 		return "", e
 	}
@@ -82,7 +82,7 @@ func (client Client) UpdateMany(ctx context.Context, colname string, filter inte
 	// update
 	result, e := col.UpdateMany(ctx, filter, update)
 	if e != nil {
-		client.log.Error("MONGO_UPDATEMANY", e)
+		client.log.Error("MONGO_UPDATEMANY", safeLogError("updateMany", colname, e))
 		return 0, e
 	}
 	return result.ModifiedCount, e
@@ -99,7 +99,7 @@ func (client Client) UpdateOne(ctx context.Context, colname string,
 	if e != nil {
 		// an upsert that loses a race returns a duplicate key; return it without logging
 		if !expected(e) {
-			client.log.Error("MONGO_UPDATEONE", e)
+			client.log.Error("MONGO_UPDATEONE", safeLogError("updateOne", colname, e))
 		}
 		return 0, e
 	}
@@ -114,7 +114,7 @@ func (client Client) UpdateOneResult(ctx context.Context, colname string,
 	filter interface{}, update interface{}, opts ...options.Lister[options.UpdateOneOptions]) (*UpdateResult, error) {
 	result, err := client.Db.Collection(colname).UpdateOne(ctx, filter, update, opts...)
 	if err != nil && !expected(err) {
-		client.log.Error("MONGO_UPDATEONE", err)
+		client.log.Error("MONGO_UPDATEONE", safeLogError("updateOne", colname, err))
 	}
 	return result, err
 }
@@ -134,7 +134,7 @@ func (client Client) UpdateManyResult(ctx context.Context, colname string,
 	filter interface{}, update interface{}, opts ...options.Lister[options.UpdateManyOptions]) (*UpdateResult, error) {
 	result, err := client.Db.Collection(colname).UpdateMany(ctx, filter, update, opts...)
 	if err != nil && !expected(err) {
-		client.log.Error("MONGO_UPDATEMANY", err)
+		client.log.Error("MONGO_UPDATEMANY", safeLogError("updateMany", colname, err))
 	}
 	return result, err
 }
@@ -147,7 +147,7 @@ func (client Client) DeleteMany(ctx context.Context, colname string, filter inte
 	// delete
 	result, e := col.DeleteMany(ctx, filter, nil)
 	if e != nil {
-		client.log.Error("MONGO_DELETEMANY", e)
+		client.log.Error("MONGO_DELETEMANY", safeLogError("deleteMany", colname, e))
 		return 0, e
 	}
 	return result.DeletedCount, e
@@ -161,7 +161,7 @@ func (client Client) DeleteOne(ctx context.Context, colname string, filter inter
 	// delete
 	result, e := col.DeleteOne(ctx, filter, nil)
 	if e != nil {
-		client.log.Error("MONGO_DELETEONE", e)
+		client.log.Error("MONGO_DELETEONE", safeLogError("deleteOne", colname, e))
 		return 0, e
 	}
 	return result.DeletedCount, e
@@ -176,7 +176,7 @@ func (client Client) ReplaceOne(ctx context.Context, colname string,
 	// replace
 	result, e := col.ReplaceOne(ctx, filter, replace, opts...)
 	if e != nil {
-		client.log.Error("MONGO_REPLACEONE", e)
+		client.log.Error("MONGO_REPLACEONE", safeLogError("replaceOne", colname, e))
 		return 0, e
 	}
 	return result.ModifiedCount, e
@@ -192,7 +192,7 @@ func (client Client) FindOneAndUpdate(ctx context.Context, colname string, filte
 	doc := client.Db.Collection(colname).FindOneAndUpdate(ctx, filter, update, opts...)
 	if doc.Err() != nil {
 		if !expected(doc.Err()) {
-			client.log.Error("MONGO_FINDONEANDUPDATE", doc.Err())
+			client.log.Error("MONGO_FINDONEANDUPDATE", safeLogError("findOneAndUpdate", colname, doc.Err()))
 		}
 		return nil, doc.Err()
 	}

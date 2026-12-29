@@ -36,14 +36,14 @@ func (client Client) FindInto(ctx context.Context, colname string, filter map[st
 	// fetch cursor
 	cursor, e := col.Find(ctx, filter, opts)
 	if e != nil {
-		client.log.Error("MONGO_FIND", e)
+		client.log.Error("MONGO_FIND", safeLogError("find", colname, e))
 		return e
 	}
 
 	// move cursor to fetch all
 	e = cursor.All(ctx, out)
 	if e != nil {
-		client.log.Error("MONGO_CURSOR", e)
+		client.log.Error("MONGO_CURSOR", safeLogError("find", colname, e))
 	}
 	return e
 }
@@ -172,7 +172,7 @@ func (client Client) FindOne(ctx context.Context, colname string,
 	if doc.Err() != nil {
 		// a miss is returned as ErrNoDocuments but not logged
 		if !expected(doc.Err()) {
-			client.log.Error("MONGO_FINDONE", doc.Err())
+			client.log.Error("MONGO_FINDONE", safeLogError("findOne", colname, doc.Err()))
 		}
 		return nil, doc.Err()
 	}
@@ -186,7 +186,7 @@ func (client Client) CountDocuments(ctx context.Context, colname string, filter 
 	opts ...options.Lister[options.CountOptions]) (int64, error) {
 	n, err := client.Db.Collection(colname).CountDocuments(ctx, filter, opts...)
 	if err != nil {
-		client.log.Error("MONGO_COUNTDOCUMENTS", err)
+		client.log.Error("MONGO_COUNTDOCUMENTS", safeLogError("countDocuments", colname, err))
 	}
 	return n, err
 }
@@ -202,14 +202,14 @@ func (client Client) Aggregate(ctx context.Context, colname string, pipeline []i
 	// fetch cursor
 	cursor, e := col.Aggregate(ctx, pipeline)
 	if e != nil {
-		client.log.Error("MONGO_AGGREGATE", e)
+		client.log.Error("MONGO_AGGREGATE", safeLogError("aggregate", colname, e))
 		return docs, e
 	}
 
 	// move cursor to fetch all
 	e = cursor.All(ctx, &docs)
 	if e != nil {
-		client.log.Error("MONGO_AGGREGATE_CURSOR", e)
+		client.log.Error("MONGO_AGGREGATE_CURSOR", safeLogError("aggregate", colname, e))
 		return docs, e
 	}
 
