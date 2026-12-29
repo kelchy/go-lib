@@ -53,6 +53,30 @@ Convex, e := convex.NewWithOptions(ctx, uri, convex.WithAdminAuth(deployKey, nil
   for `v.bytes()`. Results decode numbers to float64, int64 to
   `convex.Int64`, bytes to `convex.Bytes`, objects to
   `map[string]interface{}` and arrays to `[]interface{}`.
+- Observability (opt-in): pass `convex.WithObserver(observer)` at
+  construction, or `Convex.SetObserver(observer)` later, where observer is
+  a `common.Observer` (the otel module's singleton implements it). Every
+  query/mutation/action/function call (including the `Into` forms) gets a
+  client span (`convex.query`, `convex.mutation`, `convex.action`,
+  `convex.function`) with the function path, component path when set,
+  `server.address` (host only) and `convex.result` (`ok`, or the error
+  kind: closed, invalid, transport, http, protocol, function, canceled),
+  plus a `convex.call.duration` histogram in seconds by kind and outcome.
+  A mutation span starts before the serialisation queue, so its duration
+  includes the wait and a caller cancelled while queued is recorded as
+  `canceled`; application errors thrown by a function count as failures
+  with result `function`, which dashboards can filter on. Args, results,
+  auth tokens/admin keys and `actingAs` are never recorded. Nil (the
+  default) emits nothing and pulls in no OpenTelemetry dependency. An
+  observer implementing `Inject(context.Context, http.Header)` also
+  propagates trace context to the deployment. `SetObserver` affects every
+  holder of the shared singleton, and the singleton cache key still names
+  the observer passed at construction, so a later `NewWithOptions` with
+  that original observer returns the same client reporting to the new
+  observer.
+```
+Convex, e := convex.NewWithOptions(ctx, uri, convex.WithObserver(otelClient))
+```
 - Health and shutdown. Closing a shared singleton affects every holder; a
   later `New` creates a fresh client.
 ```

@@ -61,7 +61,10 @@ func TestSortOption(t *testing.T) {
 		{"empty sorts falls back", map[string]interface{}{"sorts": bson.D{}, "sort": "name", "order": int64(1)}, bson.D{{Key: "name", Value: int64(1)}}, true},
 	}
 	for _, tt := range tests {
-		got, ok := sortOption(tt.opt)
+		got, ok, err := sortOption(tt.opt)
+		if err != nil {
+			t.Fatalf("%s: sortOption() error = %v", tt.name, err)
+		}
 		if ok != tt.ok || len(got) != len(tt.want) {
 			t.Fatalf("%s: sortOption() = (%v, %v), want (%v, %v)", tt.name, got, ok, tt.want, tt.ok)
 		}
