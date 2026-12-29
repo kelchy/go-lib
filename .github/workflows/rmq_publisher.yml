@@ -1,46 +1,46 @@
 name: go-publish-rmq-publisher
 on:
-  push:
+  pull_request:
+    # Run after a pull request targeting this module's release branch is closed.
     branches:
       - rmq/publisher/*
+    types:
+      - closed
+    paths:
+      - rmq/publisher/go.mod
 jobs:
   go-publish:
     name: go-publish-rmq-publisher
+    if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
     - name: Checkout repository
       uses: actions/checkout@v3
       with:
         fetch-depth: 2
-    - name: Check file changes
-      uses: tj-actions/changed-files@v26
-      id: check
-      with:
-        files: |
-          rmq/publisher/go.mod
     - name: Get version
-      if: steps.check.outputs.any_changed == 'true'
-      id: checkver
-      run: echo '::set-output name=version::'`head -n 1 rmq/publisher/go.mod | sed 's/\/\///'`
-    - name: Version update or file change detected
-      if: steps.check.outputs.any_changed == 'true'
+      run: |
+        VERSION=$(sed -n '1s|^//v||p' rmq/publisher/go.mod)
+        if [ -z "$VERSION" ]; then
+          echo "Unable to read a version from rmq/publisher/go.mod. Expected its first line to be //v<version>."
+          exit 1
+        fi
+        echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+    - name: Set up Go
       uses: actions/setup-go@v3
       with:
-        go-version: '^1.18.1'
+        go-version: '^1.27.0'
         cache: true
+        cache-dependency-path: rmq/publisher/go.sum
 
     - name: Test
-      if: steps.check.outputs.any_changed == 'true'
       run: make test-rmq SUB=publisher
 
     - name: Create a GitHub release
-      if: steps.check.outputs.any_changed == 'true'
-      uses: actions/create-release@v1
-      with:
-        tag_name: rmq/publisher/${{ steps.checkver.outputs.version }}
-        release_name: Release rmq/publisher/${{ steps.checkver.outputs.version }}
-        body: |
-          Release: rmq/publisher/${{ steps.checkver.outputs.version }}
+      run: |
+        gh release create "rmq/publisher/v${VERSION}" --title "Release rmq/publisher/v${VERSION}" --notes "Release: rmq/publisher/v${VERSION}"
       env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

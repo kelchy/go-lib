@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/kelchy/go-lib/common"
-	"go.mongodb.org/mongo-driver/mongo"
+	"github.com/kelchy/go-lib/log"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
 /*
@@ -62,25 +64,27 @@ func (client Client) Transaction(actions []map[string]interface{}, timeout int) 
 	}
 	defer sess.EndSession(ctx)
 
+	// Suppress the write methods' raw-error logs only inside this transaction.
+	// Keep the original logger for the safe transaction diagnostics below.
+	writer := client
+	writer.log, _ = log.New("empty")
+
 	result := []interface{}{}
 
-	err = mongo.WithSession(ctx, sess, func(sessCtx mongo.SessionContext) error {
-		if err := sess.StartTransaction(); err != nil {
-			return err
-		}
-
+	_, err = sess.WithTransaction(ctx, func(sessCtx context.Context) (interface{}, error) {
+		// Define all transactions here
 		for _, action := range actions {
 			collection, _ := action["collection"].(string)
 			switch action["operation"] {
 			case "updateOne":
 				// keys used in action object: filter, update
-				count, err := client.UpdateOne(sessCtx, collection, action["filter"], action["update"], nil)
+				count, err := writer.UpdateOne(sessCtx, collection, action["filter"], action["update"], nil)
 				if err != nil {
-					client.log.Error("MONGO_TRANSACTION_UPDATEONE", fmt.Errorf("action: %+v. err: %+v", action, err))
+					client.log.Error("MONGO_TRANSACTION_UPDATEONE", fmt.Errorf("operation=%s collection=%s error=%s", action["operation"], collection, transactionErrorType(err)))
 					// Use context.Background() to ensure that the commit can complete successfully even if the context passed to
 					// mongo.WithSession is changed to have a timeout.
 					_ = sess.AbortTransaction(context.Background())
-					return err
+					return nil, err
 				}
 				result = append(result, map[string]interface{}{
 					"operation":    "updateOne",
@@ -88,13 +92,13 @@ func (client Client) Transaction(actions []map[string]interface{}, timeout int) 
 				})
 			case "updateMany":
 				// keys used in action object: filter, update
-				count, err := client.UpdateMany(sessCtx, collection, action["filter"], action["update"])
+				count, err := writer.UpdateMany(sessCtx, collection, action["filter"], action["update"])
 				if err != nil {
-					client.log.Error("MONGO_TRANSACTION_UPDATEMANY", fmt.Errorf("action: %+v. err: %+v", action, err))
+					client.log.Error("MONGO_TRANSACTION_UPDATEMANY", fmt.Errorf("operation=%s collection=%s error=%s", action["operation"], collection, transactionErrorType(err)))
 					// Use context.Background() to ensure that the commit can complete successfully even if the context passed to
 					// mongo.WithSession is changed to have a timeout.
 					_ = sess.AbortTransaction(context.Background())
-					return err
+					return nil, err
 				}
 				result = append(result, map[string]interface{}{
 					"operation":    "updateMany",
@@ -102,13 +106,13 @@ func (client Client) Transaction(actions []map[string]interface{}, timeout int) 
 				})
 			case "insertOne":
 				// keys used in action object: doc
-				id, err := client.InsertOne(sessCtx, collection, action["doc"])
+				id, err := writer.InsertOne(sessCtx, collection, action["doc"])
 				if err != nil {
-					client.log.Error("MONGO_TRANSACTION_INSERTONE", fmt.Errorf("action: %+v. err: %+v", action, err))
+					client.log.Error("MONGO_TRANSACTION_INSERTONE", fmt.Errorf("operation=%s collection=%s error=%s", action["operation"], collection, transactionErrorType(err)))
 					// Use context.Background() to ensure that the commit can complete successfully even if the context passed to
 					// mongo.WithSession is changed to have a timeout.
 					_ = sess.AbortTransaction(context.Background())
-					return err
+					return nil, err
 				}
 				result = append(result, map[string]interface{}{
 					"operation":  "insertOne",
@@ -118,13 +122,13 @@ func (client Client) Transaction(actions []map[string]interface{}, timeout int) 
 				// keys used in action object: ordered, docs
 				ordered, _ := action["ordered"].(bool)
 				docs, _ := action["docs"].([]interface{})
-				count, ids, err := client.InsertMany(sessCtx, collection, docs, ordered)
+				count, ids, err := writer.InsertMany(sessCtx, collection, docs, ordered)
 				if err != nil {
-					client.log.Error("MONGO_TRANSACTION_INSERTMANY", fmt.Errorf("action: %+v. err: %+v", action, err))
+					client.log.Error("MONGO_TRANSACTION_INSERTMANY", fmt.Errorf("operation=%s collection=%s error=%s", action["operation"], collection, transactionErrorType(err)))
 					// Use context.Background() to ensure that the commit can complete successfully even if the context passed to
 					// mongo.WithSession is changed to have a timeout.
 					_ = sess.AbortTransaction(context.Background())
-					return err
+					return nil, err
 				}
 				result = append(result, map[string]interface{}{
 					"operation":     "insertMany",
@@ -133,11 +137,46 @@ func (client Client) Transaction(actions []map[string]interface{}, timeout int) 
 				})
 			}
 		}
-
-		// Use context.Background() to ensure that the commit can complete successfully even if the context passed to
-		// mongo.WithSession is changed to have a timeout.
-		return sess.CommitTransaction(context.Background())
+		return nil, nil
 	})
 
 	return result, err
+}
+
+// transactionErrorType reads only codes and fixed classifications, never error
+// messages, documents, write requests or server-provided code names.
+func transactionErrorType(err error) string {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case mongo.IsTimeout(err):
+		return "timeout"
+	case mongo.IsNetworkError(err):
+		return "network"
+	}
+	var write mongo.WriteException
+	if errors.As(err, &write) {
+		if len(write.WriteErrors) > 0 {
+			return strconv.Itoa(write.WriteErrors[0].Code)
+		}
+		if write.WriteConcernError != nil {
+			return strconv.Itoa(write.WriteConcernError.Code)
+		}
+		return "write"
+	}
+	var bulk mongo.BulkWriteException
+	if errors.As(err, &bulk) {
+		if len(bulk.WriteErrors) > 0 {
+			return strconv.Itoa(bulk.WriteErrors[0].Code)
+		}
+		if bulk.WriteConcernError != nil {
+			return strconv.Itoa(bulk.WriteConcernError.Code)
+		}
+		return "write"
+	}
+	var command mongo.CommandError
+	if errors.As(err, &command) {
+		return strconv.FormatInt(int64(command.Code), 10)
+	}
+	return "unknown"
 }

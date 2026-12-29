@@ -333,7 +333,7 @@ func (publisher *Publisher) startPublishHandler() {
 	}
 	publisher.handlerMux.Unlock()
 
-	publisher.chanManager.ConfirmSafe(false)
+	_ = publisher.chanManager.ConfirmSafe(false)
 	confirmationCh := publisher.chanManager.NotifyPublishSafe(make(chan amqp.Confirmation, 1))
 	for conf := range confirmationCh {
 		go publisher.notifyPublishHandler(Confirmation{
