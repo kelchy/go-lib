@@ -10,13 +10,10 @@
 //	model, err := openai.New("", "gpt-5.4-mini")                // or
 //	harness, err := agent.New(model, ...)                // same harness
 //
-// Chat Completions is the default because its
-// message list maps one-to-one onto the harness conversation (system /
-// user / assistant tool_calls / tool results) and its streaming chunks
-// carry text deltas plus a final usage chunk, matching Complete and
-// CompleteStream without server-side conversation state.
-// WithResponsesAPI opts into stateless Responses, including reasoning
-// replay through Message.ProviderData, on any compatible endpoint.
+// An empty model or DefaultModel selects stateless Responses, including
+// reasoning replay through Message.ProviderData. Other named models use
+// Chat Completions unless WithResponsesAPI is passed. Memory implementations
+// must preserve Message.ProviderData for Responses reasoning replay.
 //
 // This is a library, not a server: it owns no transport, session or call
 // state. A voice or chat server composes it with the harness, MCP tools
@@ -43,13 +40,11 @@ import (
 	"github.com/openai/openai-go/v3/shared"
 )
 
-// DefaultModel is the model New uses when model is empty, so a
-// project only names a model in code when it wants a different one.
-// It defaults to no reasoning effort, so Chat Completions tool calls
-// work without extra options. Name a model explicitly for a stronger
-// or reasoning model, and in production generally: any default will
-// eventually be retired by the provider.
-const DefaultModel = "gpt-5.4-mini"
+// DefaultModel is the model New uses when model is blank. Passing this
+// model explicitly also selects Responses, which it requires for tool calls.
+// Configured temperature and reasoning effort "none" are still sent, but
+// this model rejects them. Name another model to retain Chat Completions.
+const DefaultModel = "gpt-6.2-sol"
 
 // Client is an OpenAI-backed agent.Model. It is safe for concurrent
 // use; per-conversation state lives in the harness, not here.
@@ -85,7 +80,7 @@ func WithBaseURL(url string) Option {
 	return func(c *config) { c.baseURL = url }
 }
 
-// WithMaxTokens caps output tokens per completion (default 4096). It is
+// WithMaxTokens caps output tokens, including reasoning, per completion (default 4096). It is
 // sent as max_completion_tokens in Chat mode or max_output_tokens in Responses.
 func WithMaxTokens(maxTokens int64) Option {
 	return func(c *config) { c.maxTokens = maxTokens }
@@ -118,8 +113,11 @@ func WithLogger(logType string) Option {
 	return func(c *config) { c.logType = logType }
 }
 
-// New constructs the OpenAI connector for model. An empty model
-// uses DefaultModel; an empty apiKey falls back to OPENAI_API_KEY.
+// New constructs the OpenAI connector for model. A blank model uses
+// DefaultModel. A trimmed model equal to DefaultModel also selects Responses;
+// other named models use Chat Completions unless WithResponsesAPI is passed.
+// An empty apiKey falls back to OPENAI_API_KEY. WithBaseURL endpoints must
+// support the selected model and API. Configured options pass through as given.
 func New(apiKey, model string, opts ...Option) (*Client, error) {
 	cfg := config{maxTokens: 4096}
 	for _, opt := range opts {
@@ -137,8 +135,9 @@ func New(apiKey, model string, opts ...Option) (*Client, error) {
 		l.Error("AGENT_OPENAI_NEW", err)
 		return nil, err
 	}
-	if strings.TrimSpace(model) == "" {
+	if trimmed := strings.TrimSpace(model); trimmed == "" || trimmed == DefaultModel {
 		model = DefaultModel
+		cfg.responsesAPI = true
 	}
 	if cfg.maxTokens <= 0 {
 		err = errors.New("openai max tokens must be positive")

@@ -230,7 +230,7 @@ func TestNewErrors(t *testing.T) {
 	if client, err := New("sk", ""); err != nil || client.Model() != DefaultModel {
 		t.Fatalf("default model client = %v, %v", client, err)
 	}
-	if DefaultModel != "gpt-5.4-mini" {
+	if DefaultModel != "gpt-6.2-sol" {
 		t.Fatalf("DefaultModel = %q", DefaultModel)
 	}
 	if _, err := New("sk", "model", WithMaxTokens(0)); err == nil {
