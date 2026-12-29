@@ -1,15 +1,13 @@
 package server
 
 import (
-	"errors"
 	"net/http"
+	"net/netip"
 
-	"github.com/go-chi/chi"
-	"github.com/go-chi/chi/middleware"
+	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/cors"
+	"github.com/kelchy/go-lib/common"
 	"github.com/kelchy/go-lib/log"
-	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
 )
 
 // ChiRouter - interface for chi router
@@ -17,15 +15,93 @@ type ChiRouter = chi.Router
 
 // Router - initialized instance
 type Router struct {
-	Engine			*chi.Mux
-	log			log.Log
-	logRequest		bool
-	logSkipPath		[]string
+	Engine       *chi.Mux
+	log          log.Log
+	logRequest   bool
+	logSkipPath  []string
+	shutdown     *shutdown
+	timeouts     *Timeouts
+	observer     common.Observer
+	traceSources []netip.Prefix
 }
 
-// New - constructor function to initialize instance
+// CorsOptions takes in the options for CORS
+type CorsOptions struct {
+	Origins           []string
+	Headers           []string
+	AllowedOriginFunc func(r *http.Request, origin string) bool
+}
+
+// New - constructor function to initialize an instance
 func New(origins []string, headers []string) (*Router, error) {
+	corsOptions := &CorsOptions{
+		Origins: origins,
+		Headers: headers,
+	}
+
+	return NewWithCorsOptions(corsOptions)
+}
+
+// Options takes in the options for NewWithOptions
+type Options struct {
+	// Cors configures CORS; nil means the New defaults.
+	Cors *CorsOptions
+	// TrustedProxies declares the reverse proxies in front of this
+	// server, as CIDR prefixes ("10.0.0.0/8") or single IPs
+	// ("127.0.0.1"). Only then is X-Forwarded-For read, and only on
+	// requests whose TCP peer is a trusted proxy; see ClientIP.
+	// Empty (the default) trusts no forwarded header: the client IP
+	// is the TCP peer address (RemoteAddr) only.
+	TrustedProxies []string
+	// TrustedTraceSources lists the source addresses, as CIDR
+	// prefixes ("10.0.0.0/8") or single IPs, whose incoming
+	// traceparent/tracestate (and baggage) headers are continued.
+	// Nil (the default) trusts internal sources only: loopback and
+	// private addresses (RFC 1918, IPv6 unique-local; link-local is
+	// not trusted). Any other source has its trace context dropped:
+	// the request starts a new root span (unless the request context
+	// already holds a span) and the sampler applies its own ratio,
+	// so a public client cannot force sampling or choose the trace
+	// ID. A non-nil empty slice drops trace context from everyone;
+	// a custom list trusts only those sources; []string{"0.0.0.0/0",
+	// "::/0"} trusts everyone and is dangerous on a public listener.
+	//
+	// The source checked is the resolved client IP (see ClientIP):
+	// the TCP peer, or the X-Forwarded-For client when the peer is
+	// declared in TrustedProxies. Behind a load balancer or ingress
+	// you must declare it in TrustedProxies, or the check sees the
+	// proxy's private address and trusts every client behind it.
+	// Declare the proxy range narrowly: a client inside it is
+	// treated as another proxy hop, stays unresolved and is dropped.
+	TrustedTraceSources []string
+}
+
+// NewWithCorsOptions - constructor function to initialize with cors options
+func NewWithCorsOptions(corsOptions *CorsOptions) (*Router, error) {
+	return NewWithOptions(&Options{Cors: corsOptions})
+}
+
+// NewWithOptions - constructor function to initialize with options
+func NewWithOptions(options *Options) (*Router, error) {
 	var rtr Router
+	if options == nil {
+		options = &Options{}
+	}
+	corsOptions := options.Cors
+	if corsOptions == nil {
+		corsOptions = &CorsOptions{}
+	}
+	clientIP, e := clientIPMiddleware(options.TrustedProxies)
+	if e != nil {
+		return &rtr, e
+	}
+	if options.TrustedTraceSources != nil {
+		sources, e := parsePrefixes("trusted trace source", options.TrustedTraceSources)
+		if e != nil {
+			return &rtr, e
+		}
+		rtr.traceSources = sources
+	}
 
 	l, e := log.New("")
 	if e != nil {
@@ -33,15 +109,17 @@ func New(origins []string, headers []string) (*Router, error) {
 	}
 	rtr.log = l
 	rtr.logRequest = true
+	rtr.shutdown = &shutdown{timeout: DefaultShutdownTimeout}
 
 	// by default middleware don't log root path which is
 	// usually used by health checks
 	rtr.logSkipPath = []string{"/"}
-
+	origins := corsOptions.Origins
 	if len(origins) == 0 {
 		origins = []string{"http://localhost", "https://localhost"}
 	}
 	allowedDefault := []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token"}
+	headers := corsOptions.Headers
 	if len(headers) == 0 {
 		headers = allowedDefault
 	} else {
@@ -49,14 +127,19 @@ func New(origins []string, headers []string) (*Router, error) {
 	}
 	rtr.Engine = chi.NewRouter()
 	rtr.Engine.Use(cors.Handler(cors.Options{
+		AllowOriginFunc:  corsOptions.AllowedOriginFunc,
 		AllowedOrigins:   origins,
-		AllowedMethods:   []string{ "GET", "POST", "PUT", "DELETE", "OPTIONS" },
+		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"},
 		AllowedHeaders:   headers,
 		ExposedHeaders:   []string{"Link"},
 		AllowCredentials: true,
 		MaxAge:           12 * 60 * 60,
 	}))
-	rtr.Engine.Use(middleware.RealIP)
+	// Client IP: RemoteAddr only by default, X-Forwarded-For only from
+	// declared trusted proxies (see clientIPMiddleware and ClientIP).
+	// chi's old RealIP middleware mutated RemoteAddr from forwarded
+	// headers unconditionally and was spoofable; it is not used.
+	rtr.Engine.Use(clientIP)
 	rtr.Engine.Use(rtr.catchall)
 	return &rtr, nil
 }
@@ -79,40 +162,20 @@ func (rtr *Router) SetLogRequest(lr bool) {
 	rtr.logRequest = lr
 }
 
-// Run - run and listen for http
+// Run - run and listen for http until SIGINT or SIGTERM, then shut down gracefully
+// (see SetShutdown). Returns nil after a graceful shutdown
 func (rtr Router) Run(proto string, hostport string) error {
-	rtr.log.Out("SERVER_RUN", "Listening "+proto+" "+hostport)
-	var e error
-	if proto == "http" {
-		e = http.ListenAndServe(hostport, rtr.Engine)
-	} else if proto == "h2c" {
-		// h2c denotes http/2 in cleartext, useful in cases where API GW strips encryption
-		h2s := &http2.Server{}
-		http.ListenAndServe(hostport, h2c.NewHandler(rtr.Engine, h2s))
-	} else {
-		e = errors.New("Unknown Proto")
-	}
-	if e != nil {
-		rtr.log.Error("SERVER_RUN", e)
-	}
-	return e
+	ctx, stop := signalContext()
+	defer stop()
+	return rtr.RunContext(ctx, proto, hostport)
 }
 
-// RunS - run and listen for https
+// RunS - run and listen for https until SIGINT or SIGTERM, then shut down gracefully
+// (see SetShutdown). Returns nil after a graceful shutdown
 func (rtr Router) RunS(proto string, hostport string, crt string, key string) error {
-	rtr.log.Out("SERVER_RUNS", "Listening "+proto+" "+hostport)
-	var e error
-	if proto == "https" {
-		e = http.ListenAndServeTLS(hostport, crt, key, rtr.Engine)
-	} else if proto == "h2" {
-		// TODO: add h2
-	} else {
-		e = errors.New("Unknown Proto")
-	}
-	if e != nil {
-		rtr.log.Error("SERVER_RUNS", e)
-	}
-	return e
+	ctx, stop := signalContext()
+	defer stop()
+	return rtr.RunSContext(ctx, proto, hostport, crt, key)
 }
 
 // Static - function to handle and serve static files within a directory on live system

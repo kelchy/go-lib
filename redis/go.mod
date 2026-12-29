@@ -1,4 +1,4 @@
-//v0.0.9
+//v0.1.0
 module github.com/kelchy/go-lib/redis
 
 require (
@@ -11,4 +11,4 @@ require (
 	github.com/dgryski/go-rendezvous v0.0.0-20200823014737-9f7001d12a5f // indirect
 )
 
-go 1.18
+go 1.27.0
