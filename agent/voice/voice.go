@@ -12,6 +12,8 @@
 //	session, err := client.Connect(ctx, voice.Config{
 //	        Instructions: "You are a support agent.",
 //	        Tools:        tools,
+//	        Memory:       agentconvex.FromEnv(), // optional, with SessionID
+//	        SessionID:    threadID,
 //	})
 //
 // This is a library, not a server: it owns no listener, call state or
@@ -117,6 +119,14 @@ type Config struct {
 	// Approval gates tool calls, as in agent.WithApproval. Nil allows
 	// every call.
 	Approval agent.ApprovalFunc
+	// Memory is the session history store, for example
+	// agentconvex.FromEnv(). It requires SessionID. Realtime
+	// sessions load the last 20 stored turns into Instructions at
+	// Connect and save each final user/agent transcript back; the
+	// pipeline hands it to its harness instead, which loads and
+	// saves the full history per turn. Nil keeps no history beyond
+	// the live session (pipeline: the harness's own memory, if any).
+	Memory agent.Memory
 	// Observer receives session and tool spans. Nil emits nothing.
 	Observer common.Observer
 	// CaptureContent records transcripts and tool arguments/results on
@@ -124,7 +134,7 @@ type Config struct {
 	CaptureContent bool
 	// AgentName names the agent on spans (gen_ai.agent.name).
 	AgentName string
-	// SessionID correlates spans and pipeline memory
+	// SessionID correlates spans and Memory history
 	// (gen_ai.conversation.id).
 	SessionID string
 	// InputFormat overrides the caller-audio format the session
@@ -157,6 +167,9 @@ func (c Config) Validate() error {
 	}
 	if _, err := ToolSpecs(c.Tools); err != nil {
 		return err
+	}
+	if c.Memory != nil && c.SessionID == "" {
+		return errors.New("voice memory requires session id")
 	}
 	return nil
 }

@@ -11,10 +11,10 @@ func TestNew(t *testing.T) {
 		t.Fatal("empty key")
 	}
 	t.Setenv("XAI_API_KEY", "env-key")
-	client, err := New("", "grok-voice-latest",
+	client, err := New("", "",
 		WithBaseURL("wss://example.invalid/v1/realtime"),
 		WithHTTPClient(http.DefaultClient), WithLogger(""))
-	if err != nil || client.Model() != "grok-voice-latest" {
+	if err != nil || client.Model() != DefaultModel {
 		t.Fatalf("client %v", err)
 	}
 }

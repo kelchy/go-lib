@@ -1,27 +1,24 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/kelchy/go-lib/agent"
 	"github.com/kelchy/go-lib/agent/gemini"
+	"github.com/kelchy/go-lib/agent/text"
 )
 
 // Smoke test for the harness + Gemini connector: interactive CLI chat
-// with one tool. Requires GEMINI_API_KEY; model from GEMINI_MODEL.
+// with one tool, over the text layer's stdin channel. Requires
+// GEMINI_API_KEY; the library DefaultModel (gemini-3.5-flash-lite) is used unless a model
+// is named in code.
 func main() {
-	modelName := os.Getenv("GEMINI_MODEL")
-	if modelName == "" {
-		modelName = "gemini-3.8-flash"
-	}
-	model, err := gemini.New("", modelName)
+	model, err := gemini.New("", "")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -43,27 +40,19 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	pipeline, err := text.NewPipeline(harness)
+	if err != nil {
+		log.Fatal(err)
+	}
+	session, err := pipeline.Connect(context.Background(), text.Config{SessionID: "cli"})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer func() { _ = session.Close() }()
 
-	fmt.Println("chat with", modelName, "- Ctrl-D to exit")
-	scanner := bufio.NewScanner(os.Stdin)
-	for {
-		fmt.Print("> ")
-		if !scanner.Scan() {
-			fmt.Println()
-			return
-		}
-		input := strings.TrimSpace(scanner.Text())
-		if input == "" {
-			continue
-		}
-		started := time.Now()
-		result, err := harness.RunSession(context.Background(), "cli", input)
-		if err != nil {
-			log.Println("error:", err)
-			continue
-		}
-		fmt.Printf("%s\n[%d step(s), %d+%d tokens, %s]\n",
-			result.Text, result.Steps, result.Usage.InputTokens,
-			result.Usage.OutputTokens, time.Since(started).Round(time.Millisecond))
+	fmt.Println("chat with", model.Model(), "- Ctrl-D to exit")
+	channel := text.NewStdinChannel(os.Stdin, os.Stdout, text.WithPrompt("\n> "))
+	if err := text.Bridge(context.Background(), channel, session); err != nil {
+		log.Fatal(err)
 	}
 }

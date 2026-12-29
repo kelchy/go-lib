@@ -26,7 +26,7 @@ func main() {
 		fmt.Println(err)
 		return
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	// Verify that exchange exists
 	if err := rabbitmq.DeclareExchange(
@@ -47,7 +47,7 @@ func main() {
 	}
 
 	// Consumer options can be changed according to your needs
-	rabbitmq.NewConsumer(
+	_, _ = rabbitmq.NewConsumer(
 		conn,
 		eventHandler,
 		deadMessageHandler,
@@ -67,7 +67,7 @@ func main() {
 	)
 
 	// Declares the DLQ and binds it back to the original queue
-	rabbitmq.DeclareQueue(
+	_ = rabbitmq.DeclareQueue(
 		conn,
 		rabbitmq.QueueOptions{
 			Name:       "q_event_retry",
@@ -83,7 +83,7 @@ func main() {
 			Declare: true,
 		},
 	)
-	rabbitmq.DeclareBinding(
+	_ = rabbitmq.DeclareBinding(
 		conn,
 		rabbitmq.BindingDeclareOptions{
 			QueueName:    "q_event_retry",
@@ -113,23 +113,6 @@ func main() {
 func eventHandler(d rabbitmq.Delivery) error {
 	fmt.Printf("consumed: %s, %v \n", string(d.MessageId), string(d.Body))
 	return fmt.Errorf("nack")
-	if err := d.Ack(false); err != nil {
-		return err
-	}
-	return nil
-}
-
-// Alternatively can use a wrapper for the event handler so you will not need to call ack manually within each different consumer
-func eventHandlerWrapper(f rabbitmq.EventHandler) func(msg rabbitmq.Delivery) error {
-	return func(msg rabbitmq.Delivery) error {
-		if err := f(msg); err != nil {
-			return err
-		}
-		if err := msg.Ack(false); err != nil {
-			return err
-		}
-		return nil
-	}
 }
 
 func deadMessageHandler(d rabbitmq.Delivery) error {

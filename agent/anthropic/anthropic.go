@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 
 	sdk "github.com/anthropics/anthropic-sdk-go"
@@ -29,6 +30,10 @@ import (
 	"github.com/kelchy/go-lib/agent"
 	"github.com/kelchy/go-lib/log"
 )
+
+// DefaultModel is the model New uses when model is empty, so a
+// project only names a model in code when it wants a different one.
+const DefaultModel = "claude-sonnet-4-5"
 
 // Client is an Anthropic-backed agent.Model. It is safe for concurrent
 // use; per-conversation state lives in the harness, not here.
@@ -79,8 +84,8 @@ func WithLogger(logType string) Option {
 	return func(c *config) { c.logType = logType }
 }
 
-// New constructs the Anthropic connector for model, for example
-// "claude-sonnet-4-5". An empty apiKey falls back to ANTHROPIC_API_KEY.
+// New constructs the Anthropic connector for model. An empty model
+// uses DefaultModel; an empty apiKey falls back to ANTHROPIC_API_KEY.
 func New(apiKey, model string, opts ...Option) (*Client, error) {
 	cfg := config{maxTokens: 4096}
 	for _, opt := range opts {
@@ -99,9 +104,7 @@ func New(apiKey, model string, opts ...Option) (*Client, error) {
 		return nil, err
 	}
 	if strings.TrimSpace(model) == "" {
-		err = errors.New("anthropic model must not be empty")
-		l.Error("AGENT_ANTHROPIC_NEW", err)
-		return nil, err
+		model = DefaultModel
 	}
 	if cfg.maxTokens <= 0 {
 		err = errors.New("anthropic max tokens must be positive")
@@ -192,7 +195,7 @@ func (c *Client) params(req agent.Request) (sdk.MessageNewParams, error) {
 	if req.System != "" {
 		params.System = append(params.System, sdk.TextBlockParam{Text: req.System})
 	}
-	for _, message := range req.Messages {
+	for _, message := range uniqueToolIDs(req.Messages) {
 		converted, system, err := toMessageParam(message)
 		if err != nil {
 			return sdk.MessageNewParams{}, err
@@ -214,6 +217,51 @@ func (c *Client) params(req agent.Request) (sdk.MessageNewParams, error) {
 		params.Tools = append(params.Tools, converted)
 	}
 	return params, nil
+}
+
+// toolIDChars are the characters Anthropic accepts in a tool_use id.
+var toolIDChars = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
+
+// uniqueToolIDs returns messages with every tool call ID unique and made of
+// characters Anthropic accepts, renaming each tool result with its call.
+// Other providers' histories may repeat IDs (Gemini numbers calls per
+// response: call_1, call_2, ...), which a request to Anthropic rejects.
+// messages is not modified.
+func uniqueToolIDs(messages []agent.Message) []agent.Message {
+	out := make([]agent.Message, len(messages))
+	seen := map[string]bool{}
+	renamed := map[string]string{} // the latest assistant message's calls
+	for i, message := range messages {
+		out[i] = message
+		switch message.Role {
+		case agent.RoleAssistant:
+			if len(message.ToolCalls) == 0 {
+				continue
+			}
+			renamed = map[string]string{}
+			calls := make([]agent.ToolCall, len(message.ToolCalls))
+			for j, call := range message.ToolCalls {
+				base := toolIDChars.ReplaceAllString(call.ID, "_")
+				if base == "" {
+					base = "call"
+				}
+				id := base
+				for n := 2; seen[id]; n++ {
+					id = fmt.Sprintf("%s_%d", base, n)
+				}
+				seen[id] = true
+				renamed[call.ID] = id
+				call.ID = id
+				calls[j] = call
+			}
+			out[i].ToolCalls = calls
+		case agent.RoleTool:
+			if id, ok := renamed[message.ToolCallID]; ok {
+				out[i].ToolCallID = id
+			}
+		}
+	}
+	return out
 }
 
 func toMessageParam(message agent.Message) (sdk.MessageParam, string, error) {

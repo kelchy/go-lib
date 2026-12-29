@@ -38,6 +38,10 @@ import (
 	"github.com/kelchy/go-lib/log"
 )
 
+// DefaultModel is the model New uses when model is empty, so a
+// project only names a model in code when it wants a different one.
+const DefaultModel = "gemini-4-live"
+
 const defaultEndpoint = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
 
 // Client is a Gemini Live connector. It is safe for concurrent use;
@@ -75,8 +79,8 @@ func WithLogger(logType string) Option {
 	return func(c *config) { c.logType = logType }
 }
 
-// New constructs the Gemini Live connector for model, for example
-// "gemini-4-live". An empty apiKey falls back to GEMINI_API_KEY, then
+// New constructs the Gemini Live connector for model. An empty model
+// uses DefaultModel; an empty apiKey falls back to GEMINI_API_KEY, then
 // GOOGLE_API_KEY.
 func New(apiKey, model string, opts ...Option) (*Client, error) {
 	cfg := config{endpoint: defaultEndpoint}
@@ -99,9 +103,7 @@ func New(apiKey, model string, opts ...Option) (*Client, error) {
 		return nil, err
 	}
 	if strings.TrimSpace(model) == "" {
-		err = errors.New("gemini model must not be empty")
-		l.Error("AGENT_VOICE_GEMINI_NEW", err)
-		return nil, err
+		model = DefaultModel
 	}
 	return &Client{
 		apiKey: apiKey, model: model, endpoint: cfg.endpoint,
@@ -122,6 +124,12 @@ func (c *Client) Connect(ctx context.Context, cfg voice.Config) (voice.Session, 
 		c.log.Error("AGENT_VOICE_GEMINI_CONNECT", err)
 		return nil, err
 	}
+	memory, instructions, err := voice.StartMemory(ctx, cfg, c.log)
+	if err != nil {
+		c.log.Error("AGENT_VOICE_GEMINI_CONNECT", err)
+		return nil, err
+	}
+	cfg.Instructions = instructions
 	url := c.endpoint
 	if !strings.Contains(url, "key=") {
 		separator := "?"
@@ -147,7 +155,7 @@ func (c *Client) Connect(ctx context.Context, cfg voice.Config) (voice.Session, 
 	}
 	spanCtx, endSpan := voice.SessionSpan(ctx, cfg, "gemini", c.model)
 	s := &Session{
-		client: c, cfg: cfg, conn: conn, input: input, output: output,
+		client: c, cfg: cfg, memory: memory, conn: conn, input: input, output: output,
 		events: make(chan voice.Event, 64), endSpan: endSpan,
 		ready: make(chan error, 1), cancelled: map[string]bool{},
 	}
@@ -224,6 +232,7 @@ func setupMessage(model string, cfg voice.Config) map[string]interface{} {
 type Session struct {
 	client *Client
 	cfg    voice.Config
+	memory *voice.TranscriptMemory
 	conn   *websocket.Conn
 	input  voice.Format
 	output voice.Format
@@ -475,11 +484,21 @@ func (s *Session) dispatch(message serverMessage) {
 		s.agentText.Reset()
 		s.usage = nil
 		s.mu.Unlock()
+		var saveErrs []error
 		if user != "" {
+			if err := s.memory.Record(agent.RoleUser, user); err != nil {
+				saveErrs = append(saveErrs, err)
+			}
 			s.emit(voice.Event{Type: voice.EventUserTranscript, Text: user, Final: true})
 		}
 		if agentText != "" {
+			if err := s.memory.Record(agent.RoleAssistant, agentText); err != nil {
+				saveErrs = append(saveErrs, err)
+			}
 			s.emit(voice.Event{Type: voice.EventAgentTranscript, Text: agentText, Final: true})
+		}
+		for _, err := range saveErrs {
+			s.emit(voice.Event{Type: voice.EventError, Err: err})
 		}
 		s.emit(voice.Event{Type: voice.EventTurnComplete, Usage: usage})
 	}

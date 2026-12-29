@@ -19,7 +19,7 @@ const responseJSON = `{
     "content": {"role": "model", "parts": [
       {"text": "thinking", "thought": true},
       {"text": "Let me check. "},
-      {"functionCall": {"id": "call_1", "name": "lookup", "args": {"id": "42"}}},
+      {"functionCall": {"id": "call_1", "name": "lookup", "args": {"id": "42"}}, "thoughtSignature": "c2ln"},
       {"functionCall": {"name": "ping"}}
     ]},
     "finishReason": "STOP"
@@ -59,7 +59,7 @@ func TestComplete(t *testing.T) {
 			{Role: agent.RoleSystem, Content: "extra system"},
 			{Role: agent.RoleUser, Content: "look up 42"},
 			{Role: agent.RoleAssistant, Content: "checking", ToolCalls: []agent.ToolCall{
-				{ID: "call_0", Name: "lookup", Arguments: json.RawMessage(`{"id":"41"}`)},
+				{ID: "call_0", Name: "lookup", Arguments: json.RawMessage(`{"id":"41"}`), Signature: []byte("sig")},
 				{ID: "call_x", Name: "ping"},
 			}},
 			{Role: agent.RoleTool, ToolCallID: "call_0", Content: "found"},
@@ -87,6 +87,8 @@ func TestComplete(t *testing.T) {
 		resp.Message.ToolCalls[0].ID != "call_1" ||
 		resp.Message.ToolCalls[0].Name != "lookup" ||
 		string(resp.Message.ToolCalls[0].Arguments) != `{"id":"42"}` ||
+		string(resp.Message.ToolCalls[0].Signature) != "sig" ||
+		len(resp.Message.ToolCalls[1].Signature) != 0 ||
 		resp.Message.ToolCalls[1].ID != "call_2" ||
 		string(resp.Message.ToolCalls[1].Arguments) != `{}` ||
 		resp.Usage.InputTokens != 11 || resp.Usage.OutputTokens != 7 ||
@@ -110,6 +112,11 @@ func TestComplete(t *testing.T) {
 	model, _ := contents[1].(map[string]interface{})
 	if model["role"] != "model" {
 		t.Fatalf("assistant content = %v", model)
+	}
+	modelParts, _ := model["parts"].([]interface{})
+	callPart, _ := modelParts[1].(map[string]interface{})
+	if callPart["thoughtSignature"] != "c2ln" {
+		t.Fatalf("thoughtSignature not echoed: %v", callPart)
 	}
 	toolResult, _ := contents[2].(map[string]interface{})
 	toolParts, _ := toolResult["parts"].([]interface{})
@@ -184,7 +191,7 @@ func TestCompleteStream(t *testing.T) {
 	events := []string{
 		`data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Hel"}]}}]}`,
 		`data: {"candidates":[{"content":{"role":"model","parts":[{"text":"lo"},` +
-			`{"functionCall":{"id":"call_1","name":"ping","args":{}}}]},"finishReason":"STOP"}],` +
+			`{"functionCall":{"id":"call_1","name":"ping","args":{}},"thoughtSignature":"c2ln"}]},"finishReason":"STOP"}],` +
 			`"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":3,"totalTokenCount":8}}`,
 	}
 	var gotPath string
@@ -213,7 +220,7 @@ func TestCompleteStream(t *testing.T) {
 		t.Fatalf("path = %q", gotPath)
 	}
 	if strings.Join(deltas, "") != "Hello" || resp.Message.Content != "Hello" ||
-		len(resp.Message.ToolCalls) != 1 || resp.StopReason != "STOP" ||
+		len(resp.Message.ToolCalls) != 1 || string(resp.Message.ToolCalls[0].Signature) != "sig" || resp.StopReason != "STOP" ||
 		resp.Usage.InputTokens != 5 || resp.Usage.OutputTokens != 3 {
 		t.Fatalf("deltas = %v resp = %+v", deltas, resp)
 	}
@@ -238,8 +245,8 @@ func TestNewErrors(t *testing.T) {
 	if _, err := New("", "model"); err == nil {
 		t.Fatal("expected api key error")
 	}
-	if _, err := New("key", " "); err == nil {
-		t.Fatal("expected model error")
+	if client, err := New("key", ""); err != nil || client.Model() != DefaultModel {
+		t.Fatalf("default model client = %v, %v", client, err)
 	}
 	if _, err := New("key", "model", WithMaxTokens(0)); err == nil {
 		t.Fatal("expected max tokens error")
@@ -303,5 +310,34 @@ func TestCompleteErrors(t *testing.T) {
 		if _, err := client.CompleteStream(context.Background(), req, nil); err == nil {
 			t.Fatalf("case %d: expected stream error", i)
 		}
+	}
+}
+
+// An unsigned tool call — another provider's, or one stored before
+// signatures were carried — gets a placeholder thought signature on the
+// first call of the turn so the history is accepted; later calls and
+// signed calls are unchanged.
+func TestToContent_PlaceholderSignatureForForeignToolCalls(t *testing.T) {
+	content, err := toContent(agent.Message{Role: agent.RoleAssistant, ToolCalls: []agent.ToolCall{
+		{ID: "a", Name: "x"},
+		{ID: "b", Name: "y"},
+	}}, map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(content.Parts[0].ThoughtSignature); got != "skip_thought_signature_validator" {
+		t.Fatalf("first signature = %q", got)
+	}
+	if len(content.Parts[1].ThoughtSignature) != 0 {
+		t.Fatalf("second signature = %q, want none", content.Parts[1].ThoughtSignature)
+	}
+	signed, err := toContent(agent.Message{Role: agent.RoleAssistant, ToolCalls: []agent.ToolCall{
+		{ID: "a", Name: "x", Signature: []byte("sig")},
+	}}, map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(signed.Parts[0].ThoughtSignature); got != "sig" {
+		t.Fatalf("signed signature = %q", got)
 	}
 }

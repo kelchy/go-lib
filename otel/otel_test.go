@@ -141,6 +141,7 @@ func TestNewAndNewContext(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", server.URL)
 	t.Setenv("OTEL_SERVICE_NAME", "env-svc")
 	t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", "Authorization=Basic env, X-Extra=1")
+	t.Setenv("OTEL_EXPORTER_OTLP_TOKEN", "")
 
 	client, err := New("")
 	if err != nil {
@@ -175,6 +176,24 @@ func TestDefaultsAndGlobal(t *testing.T) {
 		t.Fatal("global providers must be set")
 	}
 	_ = client.Shutdown(context.Background())
+}
+
+func TestTokenHeader(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", "Authorization=Basic from-headers,X-Other=1")
+	t.Setenv("OTEL_EXPORTER_OTLP_TOKEN", "dGVzdA==")
+	headers, err := mergeHeaders(nil)
+	if err != nil || headers["Authorization"] != "Basic dGVzdA==" || headers["X-Other"] != "1" {
+		t.Fatalf("headers = %v, %v", headers, err)
+	}
+	headers, err = mergeHeaders(map[string]string{"Authorization": "Basic override"})
+	if err != nil || headers["Authorization"] != "Basic override" {
+		t.Fatalf("option override headers = %v, %v", headers, err)
+	}
+	t.Setenv("OTEL_EXPORTER_OTLP_TOKEN", "  ")
+	headers, err = mergeHeaders(nil)
+	if err != nil || headers["Authorization"] != "Basic from-headers" {
+		t.Fatalf("blank token headers = %v, %v", headers, err)
+	}
 }
 
 func TestNewErrors(t *testing.T) {

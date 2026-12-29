@@ -7,7 +7,9 @@
 //	go run ./example/providers -providers anthropic,openai "your question"
 //	go run ./example/providers -providers anthropic,openai,gemini,grok "your question"
 //
-// Keys come from ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY and XAI_API_KEY. Models come from ANTHROPIC_MODEL / OPENAI_MODEL / GEMINI_MODEL / GROK_MODEL.
+// Keys come from ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY and
+// XAI_API_KEY. Each connector's library DefaultModel is used; name a
+// model in code to override it.
 package main
 
 import (
@@ -15,7 +17,6 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"os"
 	"sort"
 	"strings"
 
@@ -26,29 +27,22 @@ import (
 	"github.com/kelchy/go-lib/agent/openai"
 )
 
-func envOr(key, fallback string) string {
-	if value := os.Getenv(key); value != "" {
-		return value
-	}
-	return fallback
-}
-
 // providers is the registry of available connectors. Every connector
 // has the same shape, New(apiKey, model, opts...) returning an
 // agent.Model, so adding a provider — including a future open-source
 // model connector — is one entry here; nothing else changes.
 var providers = map[string]func() (agent.Model, error){
 	"anthropic": func() (agent.Model, error) {
-		return anthropic.New("", envOr("ANTHROPIC_MODEL", "claude-sonnet-4-5"))
+		return anthropic.New("", "")
 	},
 	"openai": func() (agent.Model, error) {
-		return openai.New("", envOr("OPENAI_MODEL", "gpt-5"))
+		return openai.New("", "")
 	},
 	"gemini": func() (agent.Model, error) {
-		return gemini.New("", envOr("GEMINI_MODEL", "gemini-3.8-flash"))
+		return gemini.New("", "")
 	},
 	"grok": func() (agent.Model, error) {
-		return grok.New("", envOr("GROK_MODEL", "grok-4.7"))
+		return grok.New("", "")
 	},
 }
 

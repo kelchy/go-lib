@@ -218,8 +218,8 @@ func TestNewErrors(t *testing.T) {
 	if _, err := New("", "model"); err == nil {
 		t.Fatal("expected api key error")
 	}
-	if _, err := New("sk", " "); err == nil {
-		t.Fatal("expected model error")
+	if client, err := New("sk", ""); err != nil || client.Model() != DefaultModel {
+		t.Fatalf("default model client = %v, %v", client, err)
 	}
 	if _, err := New("sk", "model", WithMaxTokens(0)); err == nil {
 		t.Fatal("expected max tokens error")

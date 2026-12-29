@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -64,12 +65,12 @@ func startServer(t *testing.T, script []string) (*fakeServer, string) {
 }
 
 func openAIProvider() Provider {
-	return Provider{Name: "openai", Endpoint: "wss://example.invalid/v1/realtime",
+	return Provider{Name: "openai", DefaultModel: "gpt-realtime", Endpoint: "wss://example.invalid/v1/realtime",
 		EnvKeys: []string{"TEST_OPENAI_KEY"}, Flavor: OpenAI, LogScope: "AGENT_VOICE_OPENAI"}
 }
 
 func grokProvider() Provider {
-	return Provider{Name: "grok", Endpoint: "wss://example.invalid/v1/realtime",
+	return Provider{Name: "grok", DefaultModel: "grok-voice-latest", Endpoint: "wss://example.invalid/v1/realtime",
 		EnvKeys: []string{"TEST_XAI_KEY"}, Flavor: Grok, LogScope: "AGENT_VOICE_GROK"}
 }
 
@@ -96,8 +97,8 @@ func TestNew(t *testing.T) {
 	if _, err := New(openAIProvider(), "", "gpt-realtime"); err == nil {
 		t.Fatal("empty key")
 	}
-	if _, err := New(openAIProvider(), "key", " "); err == nil {
-		t.Fatal("empty model")
+	if client, err := New(openAIProvider(), "key", ""); err != nil || client.Model() != "gpt-realtime" {
+		t.Fatalf("default model client = %v, %v", client, err)
 	}
 	if _, err := New(openAIProvider(), "key", "m", WithLogger("bogus")); err == nil {
 		t.Fatal("bad logger")
@@ -402,5 +403,110 @@ func TestSessionErrors(t *testing.T) {
 	// SendText write failure.
 	if err := s.SendText(context.Background(), "hi"); err == nil {
 		t.Fatal("send text on closed conn")
+	}
+}
+
+type fakeMemory struct {
+	history []agent.Message
+	loadErr error
+	saveErr error
+	saved   []agent.Message
+}
+
+func (m *fakeMemory) Load(context.Context, string) ([]agent.Message, error) {
+	return m.history, m.loadErr
+}
+
+func (m *fakeMemory) Save(_ context.Context, _ string, messages []agent.Message) error {
+	if m.saveErr != nil {
+		return m.saveErr
+	}
+	m.saved = append([]agent.Message(nil), messages...)
+	return nil
+}
+
+func TestSessionMemory(t *testing.T) {
+	fake, url := startServer(t, []string{
+		`{"type":"conversation.item.input_audio_transcription.completed","transcript":"hello again"}`,
+		`{"type":"response.output_audio_transcript.delta","delta":"Welcome back."}`,
+		`{"type":"response.done"}`,
+	})
+	client, _ := New(openAIProvider(), "key", "gpt-realtime", WithBaseURL(url))
+	memory := &fakeMemory{history: []agent.Message{
+		{Role: agent.RoleUser, Content: "earlier question"},
+		{Role: agent.RoleAssistant, Content: "earlier answer"},
+	}}
+	session, err := client.Connect(context.Background(), voice.Config{
+		Instructions: "Be brief.", Memory: memory, SessionID: "s1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = session.Close() }()
+	update := <-fake.update
+	body, _ := json.Marshal(update)
+	for _, want := range []string{"Be brief.", "Previous conversation",
+		"user: earlier question", "assistant: earlier answer"} {
+		if !strings.Contains(string(body), want) {
+			t.Fatalf("update missing %q: %s", want, body)
+		}
+	}
+	nextEvent(t, session, voice.EventTurnComplete)
+	if len(memory.saved) != 4 ||
+		memory.saved[2].Role != agent.RoleUser || memory.saved[2].Content != "hello again" ||
+		memory.saved[3].Role != agent.RoleAssistant || memory.saved[3].Content != "Welcome back." {
+		t.Fatalf("saved %v", memory.saved)
+	}
+	// Load failure fails Connect; memory without session ID too.
+	broken := &fakeMemory{loadErr: errors.New("store down")}
+	if _, err := client.Connect(context.Background(), voice.Config{
+		Memory: broken, SessionID: "s1",
+	}); err == nil {
+		t.Fatal("load error accepted")
+	}
+	if _, err := client.Connect(context.Background(), voice.Config{
+		Memory: memory,
+	}); err == nil {
+		t.Fatal("memory without session id accepted")
+	}
+}
+
+func TestSessionMemorySaveError(t *testing.T) {
+	_, url := startServer(t, []string{
+		`{"type":"conversation.item.input_audio_transcription.completed","transcript":"hello"}`,
+		`{"type":"response.output_audio_transcript.delta","delta":"Hi."}`,
+		`{"type":"response.done"}`,
+	})
+	client, _ := New(grokProvider(), "key", "grok-voice-latest", WithBaseURL(url))
+	memory := &fakeMemory{saveErr: errors.New("store down")}
+	session, err := client.Connect(context.Background(), voice.Config{
+		Memory: memory, SessionID: "s1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = session.Close() }()
+	// Both saves fail and surface as non-fatal error events; the
+	// turn still completes.
+	errorsSeen := 0
+	deadline := time.After(5 * time.Second)
+loop:
+	for {
+		select {
+		case event := <-session.Events():
+			switch event.Type {
+			case voice.EventError:
+				if strings.Contains(event.Err.Error(), "store down") {
+					errorsSeen++
+				}
+			case voice.EventTurnComplete:
+				break loop
+			}
+		case <-deadline:
+			t.Fatal("timed out")
+		}
+	}
+	if errorsSeen != 2 {
+		t.Fatalf("save errors %d", errorsSeen)
 	}
 }
