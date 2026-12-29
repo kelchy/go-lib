@@ -56,10 +56,16 @@ load's error is returned instead, so a long outage does not keep
 acting on old answers. Zero (the default) means no bound.
 
 Concurrent loads of the same key collapse into one (singleflight).
-`Timeout` bounds one load separate from the caller's context, so a
-hung source falls back quickly. The cache starts no goroutines of its
-own; background work happens only in `Run`, which stops when its
-context is cancelled.
+The load runs in its own goroutine, detached from every caller's
+context: a caller whose context ends returns at once, leader
+included, while the load carries on for the others and still stores
+its result. `Timeout` bounds that detached load separate from the
+caller's context, so a hung source falls back quickly, and with
+`Timeout` set the load finishes within it even after every caller
+has left. Without `Timeout`, the load is cancelled once no caller
+is waiting on it any more, so a `Load` that only stops on
+cancellation cannot run forever. Background refresh happens only
+in `Run`, which stops when its context is cancelled.
 
 `Ready` reports whether the cache can serve: an optional `Probe`
 answers, or there is something cached to fall back on, or a load or
@@ -67,7 +73,13 @@ refresh has already succeeded.
 
 ## Storage
 
-In memory by default, per process, no dependencies. For a cache
+In memory by default, per process, no dependencies. The default
+store is unbounded unless `Config.MaxEntries` is set: setting a new
+key into a full store first drops entries past their usefulness
+(older than the mode's TTL or `MaxStale`), then the oldest by
+`StoredAt`, freeing only what that `Set` needs. Zero (the default)
+keeps today's unbounded store. A custom `Store` is unaffected by
+`MaxEntries`; the Redis store relies on Redis eviction. For a cache
 shared by all replicas, use the `redisstore` sub-package:
 
 ```go
@@ -88,7 +100,8 @@ refreshes emit `cache.load` / `cache.refresh` spans and a
 `cache.load.duration` histogram; every request counts into
 `cache.requests` with `cache.mode` and `cache.result`
 (`hit`, `load`, `fallback`, `stale_refused`, `not_found`,
-`miss_cached`, `load_error`, `miss`, `refresh`, `refresh_error`,
+`miss_cached`, `evicted`, `load_error`, `miss`, `refresh`,
+`refresh_error`,
 `store_error`)
 attributes. Keys and
 values are never recorded.
