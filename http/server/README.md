@@ -64,15 +64,24 @@ Opt-in, like the agent harness: plug the `otel` singleton (or any
 `common.Observer`) in with `SetObserver` and every request emits a server
 span (named by method, with `http.route`, `http.response.status_code` and
 error status on 5xx/panics) plus an `http.server.request.duration`
-histogram in seconds. Incoming `traceparent` headers are continued.
-Headers, query strings and bodies are never recorded, and log-skip paths
-(`/` by default) are not observed. Without an observer nothing is emitted
-and no OpenTelemetry dependency is imported.
+histogram in seconds. Incoming `traceparent` headers are continued by
+default. On a public listener that lets any client force sampling or
+choose the trace ID, so set `IgnoreIncomingTraceContext` at construction:
+each request then starts a new root span, incoming
+`traceparent`/`tracestate` are ignored, and the sampler applies its own
+ratio. Headers, query strings and bodies are never recorded, and log-skip
+paths (`/` by default) are not observed. Without an observer nothing is
+emitted and no OpenTelemetry dependency is imported.
 
 ```
 	obs, _ := otel.New("") // OTEL_EXPORTER_OTLP_ENDPOINT
 	defer obs.Shutdown(context.Background())
 	rtr.SetObserver(obs)
+
+	// public listener: do not trust incoming trace context
+	rtr, err := server.NewWithOptions(&server.Options{
+		IgnoreIncomingTraceContext: true,
+	})
 ```
 
 ### Client IP

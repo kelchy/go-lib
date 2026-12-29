@@ -49,10 +49,16 @@ func (o *recordingObserver) Histogram(_ context.Context, name string, _ float64,
 	}
 }
 
-type extractingObserver struct{ recordingObserver }
+type extractingObserver struct {
+	recordingObserver
+	gotTraceparent string
+	gotTracestate  string
+}
 
-func (o *extractingObserver) Extract(ctx context.Context, _ http.Header) context.Context {
+func (o *extractingObserver) Extract(ctx context.Context, header http.Header) context.Context {
 	o.extracted = true
+	o.gotTraceparent = header.Get("Traceparent")
+	o.gotTracestate = header.Get("Tracestate")
 	return ctx
 }
 
@@ -151,6 +157,58 @@ func TestObserverNilAndTLS(t *testing.T) {
 	rtr.Engine.ServeHTTP(httptest.NewRecorder(), req)
 	if obs.spans[0].attrs["url.scheme"] != "https" {
 		t.Fatalf("scheme %v", obs.spans[0].attrs)
+	}
+}
+
+func TestIgnoreIncomingTraceContext(t *testing.T) {
+	const sampled = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	serveTraced := func(rtr *Router) {
+		req := httptest.NewRequest("GET", "/users/1", nil)
+		req.Header.Set("Traceparent", sampled)
+		req.Header.Set("Tracestate", "vendor=value")
+		rec := httptest.NewRecorder()
+		rtr.Engine.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("code %d", rec.Code)
+		}
+	}
+
+	// Default: incoming sampled trace context is continued.
+	obs := &extractingObserver{}
+	serveTraced(observedRouter(t, obs))
+	if !obs.extracted || obs.gotTraceparent != sampled || obs.gotTracestate != "vendor=value" {
+		t.Fatalf("default extracted=%v traceparent=%q tracestate=%q",
+			obs.extracted, obs.gotTraceparent, obs.gotTracestate)
+	}
+	if len(obs.spans) != 1 || len(obs.histograms) != 1 {
+		t.Fatalf("default spans=%d histograms=%d", len(obs.spans), len(obs.histograms))
+	}
+
+	// Opt-in: traceparent/tracestate ignored, span/histogram still emitted.
+	rtr, err := NewWithOptions(&Options{IgnoreIncomingTraceContext: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rtr.SetLogRequest(false)
+	obs = &extractingObserver{}
+	rtr.SetObserver(obs)
+	rtr.Get("/users/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusCreated) })
+	serveTraced(rtr)
+	if obs.extracted {
+		t.Fatal("incoming trace context extracted despite IgnoreIncomingTraceContext")
+	}
+	if len(obs.spans) != 1 || len(obs.histograms) != 1 || !obs.spans[0].ended {
+		t.Fatalf("opt-in spans=%d histograms=%d", len(obs.spans), len(obs.histograms))
+	}
+
+	// Opt-in with no observer and with a non-Extract observer: unchanged.
+	rtr.SetObserver(nil)
+	serveTraced(rtr)
+	plain := &recordingObserver{}
+	rtr.SetObserver(plain)
+	serveTraced(rtr)
+	if len(plain.spans) != 1 {
+		t.Fatalf("plain spans=%d", len(plain.spans))
 	}
 }
 
