@@ -94,7 +94,7 @@ and releases independently (see [Releases](#releases)).
 
 | Module | Purpose |
 |---|---|
-| [`http/server`](http/server/README.md) | HTTP router/server with middleware, CORS, static files, h2c, graceful shutdown with draining, connection timeouts, opt-in observability (optionally ignoring incoming trace context on public listeners), spoof-proof client IP (RemoteAddr by default, opt-in trusted-proxy X-Forwarded-For). |
+| [`http/server`](http/server/README.md) | HTTP router/server with middleware, CORS, static files, h2c, graceful shutdown with draining, connection timeouts, opt-in observability (incoming trace context dropped by default, opt-in trust for internal listeners), spoof-proof client IP (RemoteAddr by default, opt-in trusted-proxy X-Forwarded-For). |
 | [`http/client`](http/client/README.md) | HTTP client with rate limiting, optional response size limits, and opt-in observability (client spans, duration histogram, trace propagation). |
 | [`mongo`](mongo/README.md) | MongoDB wrapper with driver-free index and atomic claim options, field projection on reads, plus optional command spans and duration metrics. |
 | [`redis`](redis/README.md) | Redis client: get/set with TTL, keys, distributed lock/unlock, TLS client certificates. |

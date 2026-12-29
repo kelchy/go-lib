@@ -19,9 +19,12 @@ import (
 // log skip list ("/" by default, for health checks) are not observed
 // either. If the observer also implements
 // Extract(context.Context, http.Header) context.Context, incoming trace
-// context is continued; the otel singleton does. On a public listener,
-// set Options.IgnoreIncomingTraceContext so each request starts a new
-// root span and clients cannot force sampling or choose the trace ID.
+// context is continued only when Options.TrustIncomingTraceContext is
+// set; the otel singleton implements Extract. By default incoming
+// traceparent/tracestate/baggage are dropped and each request starts a
+// new root span (unless the request context already holds a span), so
+// clients cannot force sampling or choose the trace ID. Trust incoming
+// context only on listeners whose callers are your own services.
 func (rtr *Router) SetObserver(observer common.Observer) {
 	rtr.observer = observer
 }
@@ -43,7 +46,7 @@ type contextExtractor interface {
 func (rtr *Router) startSpan(r *http.Request) (context.Context, common.Span) {
 	observer := rtr.observerOrNoop()
 	ctx := r.Context()
-	if extractor, ok := observer.(contextExtractor); ok && !rtr.ignoreTrace {
+	if extractor, ok := observer.(contextExtractor); ok && rtr.trustTrace {
 		ctx = extractor.Extract(ctx, r.Header)
 	}
 	scheme := "http"

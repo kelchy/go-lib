@@ -21,7 +21,7 @@ type Router struct {
 	shutdown    *shutdown
 	timeouts    *Timeouts
 	observer    common.Observer
-	ignoreTrace bool
+	trustTrace  bool
 }
 
 // CorsOptions takes in the options for CORS
@@ -52,13 +52,15 @@ type Options struct {
 	// Empty (the default) trusts no forwarded header: the client IP
 	// is the TCP peer address (RemoteAddr) only.
 	TrustedProxies []string
-	// IgnoreIncomingTraceContext makes every request start a new root
-	// span instead of continuing the caller's trace: incoming
-	// traceparent/tracestate headers are ignored, so the sampler
-	// applies its own ratio. Set it on a public listener, where any
-	// client could otherwise force sampling or choose the trace ID.
-	// False (the default) continues incoming trace context, as before.
-	IgnoreIncomingTraceContext bool
+	// TrustIncomingTraceContext continues the caller's trace from
+	// incoming traceparent/tracestate (and baggage) headers. False
+	// (the default) drops them: every request starts a new root span
+	// (unless the request context already holds a span) and the
+	// sampler applies its own ratio, so a client cannot force
+	// sampling or choose the trace ID. Set it only on a listener
+	// whose callers are your own services, such as an internal port,
+	// never on a public one.
+	TrustIncomingTraceContext bool
 }
 
 // NewWithCorsOptions - constructor function to initialize with cors options
@@ -87,7 +89,7 @@ func NewWithOptions(options *Options) (*Router, error) {
 	}
 	rtr.log = l
 	rtr.logRequest = true
-	rtr.ignoreTrace = options.IgnoreIncomingTraceContext
+	rtr.trustTrace = options.TrustIncomingTraceContext
 	rtr.shutdown = &shutdown{timeout: DefaultShutdownTimeout}
 
 	// by default middleware don't log root path which is
