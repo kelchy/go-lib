@@ -1,8 +1,8 @@
-//v1.4.0
+//v1.7.0
 module github.com/kelchy/go-lib/mongo
 
 require (
-	github.com/kelchy/go-lib/common v0.0.1
+	github.com/kelchy/go-lib/common v0.0.5
 	github.com/kelchy/go-lib/log v0.0.10
 	go.mongodb.org/mongo-driver/v2 v2.4.2
 )

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kelchy/go-lib/common"
 )
@@ -125,6 +126,15 @@ func TestObserverSuccessAndInject(t *testing.T) {
 	if h.name != "http.client.request.duration" || h.attrs["http.response.status_code"] != 200 {
 		t.Fatalf("histogram %+v", h)
 	}
+	if h.attrs["server.address"] != span.attrs["server.address"] ||
+		h.attrs["server.port"] != span.attrs["server.port"] {
+		t.Fatalf("histogram server attrs %v, span %v", h.attrs, span.attrs)
+	}
+	for k, v := range h.attrs {
+		if str, ok := v.(string); ok && (strings.Contains(str, "secret") || strings.Contains(str, "123")) {
+			t.Fatalf("histogram attr %s leaks path/query: %v", k, v)
+		}
+	}
 }
 
 func TestObserverErrorStatus(t *testing.T) {
@@ -171,6 +181,9 @@ func TestObserverTransportError(t *testing.T) {
 	if len(observer.histograms) != 1 {
 		t.Fatal("histogram missing on error")
 	}
+	if h := observer.histograms[0]; h.attrs["server.address"] != "127.0.0.1" || h.attrs["server.port"] == nil {
+		t.Fatalf("histogram server attrs on transport error %v", h.attrs)
+	}
 }
 
 func TestObserverBadURLAndOtherMethod(t *testing.T) {
@@ -186,6 +199,9 @@ func TestObserverBadURLAndOtherMethod(t *testing.T) {
 	}
 	if _, ok := span.attrs["url.scheme"]; ok {
 		t.Fatalf("unparseable URL must record no scheme: %v", span.attrs)
+	}
+	if h := observer.histograms[0]; h.attrs["server.address"] != nil || h.attrs["server.port"] != nil {
+		t.Fatalf("unparseable URL histogram server attrs %v", h.attrs)
 	}
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -209,7 +225,7 @@ func TestStartSpanURLBranches(t *testing.T) {
 		"http://example.com:99999999999999999999/path", // port overflows Atoi
 		"https://example.com/path",                     // no port
 	} {
-		_, span := c.startSpan(context.Background(), "GET", target)
+		_, span, _ := c.startSpan(context.Background(), "GET", target)
 		span.End()
 	}
 	if _, ok := observer.spans[0].attrs["server.address"]; ok {
@@ -220,6 +236,17 @@ func TestStartSpanURLBranches(t *testing.T) {
 	}
 	if observer.spans[2].attrs["url.scheme"] != "https" {
 		t.Fatalf("attrs %v", observer.spans[2].attrs)
+	}
+
+	// No explicit port: histogram carries address only.
+	ctx, span, serverAttrs := c.startSpan(context.Background(), "GET", "https://example.com/path")
+	c.finishSpan(ctx, span, "GET", 200, time.Now(), nil, serverAttrs)
+	h := observer.histograms[len(observer.histograms)-1]
+	if h.attrs["server.address"] != "example.com" {
+		t.Fatalf("histogram server.address %v", h.attrs)
+	}
+	if _, ok := h.attrs["server.port"]; ok {
+		t.Fatalf("histogram must have no server.port without explicit port: %v", h.attrs)
 	}
 }
 

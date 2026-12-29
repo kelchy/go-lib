@@ -41,25 +41,30 @@ type contextInjector interface {
 
 // startSpan begins the client span for one request. Only the scheme and
 // host of the target are recorded; an unparseable URL records neither.
-func (c Client) startSpan(ctx context.Context, method, target string) (context.Context, common.Span) {
+// The server attributes are also returned so finishSpan can carry them
+// onto the duration histogram, splitting it by downstream host.
+func (c Client) startSpan(ctx context.Context, method, target string) (context.Context, common.Span, []common.Attr) {
 	attrs := []common.Attr{
 		common.StringAttr(common.SpanKindAttr, "client"),
 		common.StringAttr("http.request.method", spanName(method)),
 	}
+	var serverAttrs []common.Attr
 	if parsed, err := url.Parse(target); err == nil {
 		if parsed.Scheme != "" {
 			attrs = append(attrs, common.StringAttr("url.scheme", parsed.Scheme))
 		}
 		if host := parsed.Hostname(); host != "" {
-			attrs = append(attrs, common.StringAttr("server.address", host))
+			serverAttrs = append(serverAttrs, common.StringAttr("server.address", host))
 		}
 		if port := parsed.Port(); port != "" {
 			if n, err := strconv.Atoi(port); err == nil {
-				attrs = append(attrs, common.IntAttr("server.port", n))
+				serverAttrs = append(serverAttrs, common.IntAttr("server.port", n))
 			}
 		}
 	}
-	return c.observerOrNoop().Start(ctx, spanName(method), attrs...)
+	attrs = append(attrs, serverAttrs...)
+	ctx, span := c.observerOrNoop().Start(ctx, spanName(method), attrs...)
+	return ctx, span, serverAttrs
 }
 
 // inject propagates trace context into the request headers when the
@@ -86,7 +91,7 @@ func spanName(method string) string {
 // finishSpan records the outcome and duration, then ends the span.
 // Client spans are marked failed for 4xx and above and for request or
 // transport errors, per HTTP semantic conventions.
-func (c Client) finishSpan(ctx context.Context, span common.Span, method string, status int, started time.Time, reqErr error) {
+func (c Client) finishSpan(ctx context.Context, span common.Span, method string, status int, started time.Time, reqErr error, serverAttrs []common.Attr) {
 	attrs := []common.Attr{
 		common.StringAttr("http.request.method", spanName(method)),
 	}
@@ -105,6 +110,6 @@ func (c Client) finishSpan(ctx context.Context, span common.Span, method string,
 	default:
 		common.SetSpanStatus(span, common.SpanStatusSuccess)
 	}
-	c.observerOrNoop().Histogram(ctx, "http.client.request.duration", time.Since(started).Seconds(), attrs...)
+	c.observerOrNoop().Histogram(ctx, "http.client.request.duration", time.Since(started).Seconds(), append(attrs, serverAttrs...)...)
 	span.End()
 }
