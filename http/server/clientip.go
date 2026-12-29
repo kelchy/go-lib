@@ -1,9 +1,7 @@
 package server
 
 import (
-	"fmt"
 	"net/http"
-	"net/netip"
 
 	"github.com/go-chi/chi/v5/middleware"
 )
@@ -29,17 +27,13 @@ func clientIPMiddleware(trustedProxies []string) (func(http.Handler) http.Handle
 	if len(trustedProxies) == 0 {
 		return middleware.ClientIPFromRemoteAddr, nil
 	}
-	prefixes := make([]string, 0, len(trustedProxies))
-	for _, proxy := range trustedProxies {
-		if prefix, err := netip.ParsePrefix(proxy); err == nil {
-			prefixes = append(prefixes, prefix.Masked().String())
-			continue
-		}
-		addr, err := netip.ParseAddr(proxy)
-		if err != nil {
-			return nil, fmt.Errorf("server: invalid trusted proxy %q: want a CIDR prefix or IP address", proxy)
-		}
-		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()).String())
+	parsed, err := parsePrefixes("trusted proxy", trustedProxies)
+	if err != nil {
+		return nil, err
+	}
+	prefixes := make([]string, 0, len(parsed))
+	for _, prefix := range parsed {
+		prefixes = append(prefixes, prefix.String())
 	}
 	return middleware.ClientIPFromXFF(prefixes...), nil
 }

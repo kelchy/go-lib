@@ -49,10 +49,16 @@ func (o *recordingObserver) Histogram(_ context.Context, name string, _ float64,
 	}
 }
 
-type extractingObserver struct{ recordingObserver }
+type extractingObserver struct {
+	recordingObserver
+	gotTraceparent string
+	gotTracestate  string
+}
 
-func (o *extractingObserver) Extract(ctx context.Context, _ http.Header) context.Context {
+func (o *extractingObserver) Extract(ctx context.Context, header http.Header) context.Context {
 	o.extracted = true
+	o.gotTraceparent = header.Get("Traceparent")
+	o.gotTracestate = header.Get("Tracestate")
 	return ctx
 }
 
@@ -84,7 +90,7 @@ func TestObserverSuccess(t *testing.T) {
 	if rec := serve(rtr, "GET", "/users/42?secret=1"); rec.Code != http.StatusCreated {
 		t.Fatalf("code %d", rec.Code)
 	}
-	if !obs.extracted || len(obs.spans) != 1 {
+	if obs.extracted || len(obs.spans) != 1 {
 		t.Fatalf("extracted=%v spans=%d", obs.extracted, len(obs.spans))
 	}
 	s := obs.spans[0]
@@ -151,6 +157,127 @@ func TestObserverNilAndTLS(t *testing.T) {
 	rtr.Engine.ServeHTTP(httptest.NewRecorder(), req)
 	if obs.spans[0].attrs["url.scheme"] != "https" {
 		t.Fatalf("scheme %v", obs.spans[0].attrs)
+	}
+}
+
+func TestTrustedTraceSources(t *testing.T) {
+	const sampled = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	cases := []struct {
+		name    string
+		options *Options
+		remote  string
+		xff     string
+		trusted bool
+	}{
+		// Default (nil): internal sources trusted, public dropped.
+		{"public dropped", nil, "203.0.113.7:1234", "", false},
+		{"private trusted", nil, "10.0.0.5:1234", "", true},
+		{"rfc1918 172 trusted", nil, "172.16.0.5:1234", "", true},
+		{"rfc1918 192 trusted", nil, "192.168.1.5:1234", "", true},
+		{"loopback trusted", nil, "127.0.0.1:1234", "", true},
+		{"ipv6 ula trusted", nil, "[fd00::5]:1234", "", true},
+		{"ipv6 loopback trusted", nil, "[::1]:1234", "", true},
+		{"ipv6 public dropped", nil, "[2001:db8::5]:1234", "", false},
+		{"link-local dropped", nil, "169.254.1.5:1234", "", false},
+		{"ipv6 link-local dropped", nil, "[fe80::5]:1234", "", false},
+		{"unparseable dropped", nil, "not-an-addr", "", false},
+		// Spoofed XFF from a direct public caller is never read.
+		{"spoofed xff dropped", nil, "203.0.113.7:1234", "10.0.0.5", false},
+		// Proxied: declared proxy, the XFF client is the source.
+		{"proxy public client dropped", &Options{TrustedProxies: []string{"10.0.0.0/8"}},
+			"10.0.0.2:1234", "203.0.113.7", false},
+		{"proxy private client trusted", &Options{TrustedProxies: []string{"10.0.0.0/8"}},
+			"10.0.0.2:1234", "192.168.1.5", true},
+		// Client inside the declared proxy range is another proxy hop:
+		// unresolved, fail-closed. Declare the proxy range narrowly.
+		{"proxy client in proxy range dropped", &Options{TrustedProxies: []string{"10.0.0.0/8"}},
+			"10.0.0.2:1234", "10.0.0.5", false},
+		{"proxy no xff dropped", &Options{TrustedProxies: []string{"10.0.0.0/8"}},
+			"10.0.0.2:1234", "", false},
+		// Undeclared proxy: its own (private) address governs.
+		{"undeclared proxy governs", nil, "10.0.0.2:1234", "203.0.113.7", true},
+		// Overrides.
+		{"empty drops everyone", &Options{TrustedTraceSources: []string{}},
+			"10.0.0.5:1234", "", false},
+		{"custom match", &Options{TrustedTraceSources: []string{"203.0.113.0/24"}},
+			"203.0.113.7:1234", "", true},
+		{"custom mismatch drops private", &Options{TrustedTraceSources: []string{"203.0.113.0/24"}},
+			"10.0.0.5:1234", "", false},
+		{"custom single ip", &Options{TrustedTraceSources: []string{"203.0.113.7"}},
+			"203.0.113.7:1234", "", true},
+		{"trust all v4", &Options{TrustedTraceSources: []string{"0.0.0.0/0", "::/0"}},
+			"203.0.113.7:1234", "", true},
+		{"trust all v6", &Options{TrustedTraceSources: []string{"0.0.0.0/0", "::/0"}},
+			"[2001:db8::5]:1234", "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rtr, err := NewWithOptions(tc.options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rtr.SetLogRequest(false)
+			obs := &extractingObserver{}
+			rtr.SetObserver(obs)
+			rtr.Get("/users/{id}", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusCreated)
+			})
+			req := httptest.NewRequest("GET", "/users/1", nil)
+			req.RemoteAddr = tc.remote
+			if tc.xff != "" {
+				req.Header.Set("X-Forwarded-For", tc.xff)
+			}
+			req.Header.Set("Traceparent", sampled)
+			req.Header.Set("Tracestate", "vendor=value")
+			rec := httptest.NewRecorder()
+			rtr.Engine.ServeHTTP(rec, req)
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("code %d", rec.Code)
+			}
+			if obs.extracted != tc.trusted {
+				t.Fatalf("extracted=%v, want trusted=%v", obs.extracted, tc.trusted)
+			}
+			if tc.trusted && (obs.gotTraceparent != sampled || obs.gotTracestate != "vendor=value") {
+				t.Fatalf("traceparent=%q tracestate=%q", obs.gotTraceparent, obs.gotTracestate)
+			}
+			if len(obs.spans) != 1 || len(obs.histograms) != 1 || !obs.spans[0].ended {
+				t.Fatalf("spans=%d histograms=%d", len(obs.spans), len(obs.histograms))
+			}
+		})
+	}
+
+	// Invalid entries are constructor errors, not panics.
+	for _, bad := range []string{"not-an-ip", "10.0.0.0/33", ""} {
+		if _, err := NewWithOptions(&Options{TrustedTraceSources: []string{bad}}); err == nil {
+			t.Fatalf("TrustedTraceSources %q: expected error", bad)
+		}
+	}
+
+	// No observer and a non-Extract observer: unchanged either way.
+	rtr, err := NewWithOptions(&Options{TrustedTraceSources: []string{"0.0.0.0/0"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rtr.SetLogRequest(false)
+	rtr.Get("/users/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+	})
+	serveTraced := func() {
+		req := httptest.NewRequest("GET", "/users/1", nil)
+		req.RemoteAddr = "203.0.113.7:1234"
+		req.Header.Set("Traceparent", sampled)
+		rec := httptest.NewRecorder()
+		rtr.Engine.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("code %d", rec.Code)
+		}
+	}
+	serveTraced() // nil observer
+	plain := &recordingObserver{}
+	rtr.SetObserver(plain)
+	serveTraced()
+	if len(plain.spans) != 1 {
+		t.Fatalf("plain spans=%d", len(plain.spans))
 	}
 }
 

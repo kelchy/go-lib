@@ -18,7 +18,7 @@ import (
 )
 
 // WithResponsesAPI opts into stateless Responses on the configured endpoint.
-// Chat Completions remains the default. Reasoning and message phases travel
+// It is already selected for DefaultModel. Reasoning and message phases travel
 // through Message.ProviderData; no server-side conversation is retained.
 func WithResponsesAPI() Option {
 	return func(c *config) { c.responsesAPI = true }

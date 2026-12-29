@@ -56,6 +56,41 @@ obs.Histogram(ctx, "gen_ai.client.token.usage", 128,
   second-scale buckets (`gen_ai.client.operation.duration` extends to
   81.92s), and `gen_ai.client.token.usage` gets unit `{token}` and
   token buckets. Other names keep the SDK defaults.
+- `TraceContext` reads the current span without exposing OpenTelemetry types.
+  Nil contexts, missing spans and invalid span contexts return `"", "", false`.
+  Valid unsampled spans still return their IDs with `sampled=false`. After
+  `Extract`, before `Start`, the IDs belong to the remote caller; after
+  `Start`, the span ID belongs to the local span. IDs are lowercase hex.
+- `Counter` implements `common.CounterObserver`, so `common.AddCounter` also
+  works. Both ignore negative values and allow zero. Instruments are cached
+  by name; attributes use the same conversion as `Histogram`.
+
+```go
+import (
+        "context"
+        "fmt"
+
+        "github.com/kelchy/go-lib/common"
+        "github.com/kelchy/go-lib/otel"
+)
+
+func recordWork(ctx context.Context, obs *otel.Client) {
+        ctx, span := obs.Start(ctx, "work")
+        defer span.End()
+        traceID, spanID, sampled := otel.TraceContext(ctx)
+        fmt.Printf("trace=%s span=%s sampled=%t\n", traceID, spanID, sampled)
+        common.AddCounter(obs, ctx, "jobs.completed", 1,
+                common.StringAttr("job.type", "sync"))
+        // Direct calls work too; this adds another two to the same series.
+        obs.Counter(ctx, "jobs.completed", 2,
+                common.StringAttr("job.type", "sync"))
+}
+```
+
+  With `WithPrometheus()`, this counter is exposed as `jobs_completed_total`
+  (dots become underscores and `_total` is appended), with label
+  `job_type="sync"`. OTLP retains the instrument name `jobs.completed`.
+
 - `Tracer(name)` / `Meter(name)` expose the providers for code that wants
   the OpenTelemetry API directly. `WithGlobal()` also installs them as the
   OpenTelemetry globals for third-party instrumentation.
