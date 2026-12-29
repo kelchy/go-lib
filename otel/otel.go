@@ -61,10 +61,12 @@ type Client struct {
 
 	mu         sync.Mutex
 	histograms map[string]metric.Float64Histogram
+	counters   map[string]metric.Int64Counter
 	closed     bool
 }
 
 var _ common.Observer = (*Client)(nil)
+var _ common.CounterObserver = (*Client)(nil)
 
 type config struct {
 	serviceName    string
@@ -291,6 +293,7 @@ func build(ctx context.Context, endpoint string, cfg config, l log.Log, key stri
 		log:            l,
 		key:            key,
 		histograms:     map[string]metric.Float64Histogram{},
+		counters:       map[string]metric.Int64Counter{},
 	}, nil
 }
 
@@ -452,6 +455,20 @@ func (c *Client) Start(ctx context.Context, name string, attrs ...common.Attr) (
 	return ctx, &spanWrapper{span: span}
 }
 
+// TraceContext returns the lowercase hex trace and span IDs and sampled flag
+// of the span in ctx. Nil contexts and invalid span contexts return empty IDs
+// and false. After Extract, before Start, these are the remote caller's IDs.
+func TraceContext(ctx context.Context) (traceID, spanID string, sampled bool) {
+	if ctx == nil {
+		return "", "", false
+	}
+	sc := trace.SpanContextFromContext(ctx)
+	if !sc.IsValid() {
+		return "", "", false
+	}
+	return sc.TraceID().String(), sc.SpanID().String(), sc.IsSampled()
+}
+
 // Histogram buckets follow the OpenTelemetry semantic conventions for
 // the instruments go-lib packages record: durations are in seconds, so
 // the SDK's millisecond-scale default buckets would put nearly every
@@ -514,6 +531,32 @@ func (c *Client) Histogram(ctx context.Context, name string, value float64, attr
 	c.mu.Unlock()
 	kvs, _ := toKeyValues(attrs)
 	instrument.Record(ctx, value, metric.WithAttributes(kvs...))
+}
+
+// Counter adds a nonnegative value to a named integer counter. Negative
+// values are ignored; zero is allowed. ctx can be nil.
+func (c *Client) Counter(ctx context.Context, name string, value int64, attrs ...common.Attr) {
+	if value < 0 {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.mu.Lock()
+	instrument, ok := c.counters[name]
+	if !ok {
+		created, err := c.meter.Int64Counter(name)
+		if err != nil {
+			c.mu.Unlock()
+			c.log.Error("OTEL_COUNTER", err)
+			return
+		}
+		instrument = created
+		c.counters[name] = instrument
+	}
+	c.mu.Unlock()
+	kvs, _ := toKeyValues(attrs)
+	instrument.Add(ctx, value, metric.WithAttributes(kvs...))
 }
 
 // Shutdown flushes and stops the providers and removes the singleton from
