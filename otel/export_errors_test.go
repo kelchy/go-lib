@@ -56,12 +56,12 @@ func TestExportErrorIdentity(t *testing.T) {
 			(metricErrorExporter{failingMetricExporter{err: err}, handler}).Export(context.Background(), nil),
 		}
 		for _, got := range results {
-			if got != err {
-				t.Fatal("returned error changed")
+			if got != nil {
+				t.Fatal("export error not consumed")
 			}
 			if err != nil {
 				var op *net.OpError
-				if !errors.Is(got, original) || !errors.As(got, &op) {
+				if !errors.Is(err, original) || !errors.As(err, &op) {
 					t.Fatal("error chain changed")
 				}
 			}
@@ -130,7 +130,7 @@ func TestRealExportErrors(t *testing.T) {
 			spans := []sdktrace.ReadOnlySpan{(tracetest.SpanStub{Name: "test", StartTime: time.Now(), EndTime: time.Now()}).Snapshot()}
 			errs := []error{(traceErrorExporter{te, handler}).ExportSpans(ctx, spans), (metricErrorExporter{me, handler}).Export(ctx, &metricdata.ResourceMetrics{})}
 			for _, err := range errs {
-				if (err == nil) != (mode == "success") {
+				if err != nil {
 					t.Fatalf("mode %s: %v", mode, err)
 				}
 			}

@@ -19,6 +19,9 @@ import (
 // behavior and cache key.
 // With a handler set, the first handler wins for otherwise identical options;
 // function identity is not part of the singleton key.
+// Export errors go only to this handler, bypassing the process-wide handler
+// (which prints to stderr by default). A failed final metric export is handled
+// here instead of returned by Shutdown; shutdown and context errors still return.
 func WithExportErrorHandler(handler func(error)) Option {
 	return func(c *config) { c.exportErrorHandler = handler }
 }
@@ -33,7 +36,7 @@ func (e traceErrorExporter) ExportSpans(ctx context.Context, spans []sdktrace.Re
 	if err != nil {
 		e.handler(err)
 	}
-	return err
+	return nil
 }
 
 type metricErrorExporter struct {
@@ -46,5 +49,5 @@ func (e metricErrorExporter) Export(ctx context.Context, metrics *metricdata.Res
 	if err != nil {
 		e.handler(err)
 	}
-	return err
+	return nil
 }

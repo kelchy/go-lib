@@ -122,20 +122,26 @@ router.Get("/metrics", obs.PrometheusHandler().ServeHTTP)
 ## Export errors
 
 ```go
+var exportFailures atomic.Uint64
 obs, err := otel.NewWithOptions(ctx, endpoint,
-        otel.WithExportErrorHandler(func(err error) {
-                log.Printf("telemetry export failed: %v", err)
+        otel.WithExportErrorHandler(func(error) {
+                exportFailures.Add(1)
         }),
 )
 ```
 
-The example uses the standard library `log` package. Handle `err` before using
+The example uses the standard library `sync/atomic` package. Handle `err` before using
 `obs`. The handler runs synchronously once per failed or partially rejected
 trace or metric export. It should return quickly and must not call `Shutdown`
 or flush the same client's providers. Use `Counter` or `Histogram` in the handler.
 Avoid starting spans there: each causes another export that can fail and call
 the handler again. It does not cover queue-full span drops or Prometheus
-scrapes. The process-wide OpenTelemetry error handler remains unchanged.
+scrapes. With a handler set, export errors go only to it, bypassing the
+process-wide OpenTelemetry handler, which prints to stderr by default. Without
+a handler, the existing process-wide error reporting is unchanged. Non-export
+errors still go to the process-wide handler.
+A failed final metric export is handled rather than returned by `Shutdown`;
+exporter shutdown errors and expired context errors are still returned.
 
 Errors can contain the endpoint URL and collector response body. Avoid
 credentials in URLs and treat the text as sensitive; go-lib never adds exporter
