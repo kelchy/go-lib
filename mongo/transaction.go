@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"syscall"
@@ -163,11 +164,14 @@ func errorType(err error, detailed bool) string {
 		var authentication *auth.Error
 		var command mongo.CommandError
 		var server driver.Error
+		var dns *net.DNSError
 		switch {
 		case errors.As(err, &authentication):
 			return "authentication_failed"
 		case errors.As(err, &command) && command.Code == 18, errors.As(err, &server) && server.Code == 18:
 			return "authentication_failed"
+		case errors.As(err, &dns) && dns.IsNotFound:
+			return "host_not_found"
 		case errors.Is(err, syscall.ECONNREFUSED):
 			return "connection_refused"
 		}
@@ -177,7 +181,7 @@ func errorType(err error, detailed bool) string {
 		if errors.As(err, &selection) {
 			for _, server := range selection.Desc.Servers {
 				kind := errorType(server.LastError, true)
-				if kind == "authentication_failed" || kind == "connection_refused" {
+				if kind == "authentication_failed" || kind == "connection_refused" || kind == "host_not_found" {
 					return kind
 				}
 			}

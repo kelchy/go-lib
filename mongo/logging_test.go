@@ -3,6 +3,7 @@ package mongo
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -198,6 +200,9 @@ func TestStartupTypedFailureLogs(t *testing.T) {
 		err          error
 		kind, legacy string
 	}{
+		{"dns-not-found", &net.DNSError{Name: privateDetail, Err: privateDetail, IsNotFound: true}, "host_not_found", "unknown"},
+		{"dns-other", &net.DNSError{Name: privateDetail, Err: privateDetail}, "unknown", "unknown"},
+		{"selection-dns-not-found", topology.ServerSelectionError{Wrapped: context.DeadlineExceeded, Desc: description.Topology{Servers: []description.Server{{LastError: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Name: privateDetail, Err: privateDetail, IsNotFound: true}}}}}}, "host_not_found", "timeout"},
 		{"timeout", topology.ServerSelectionError{Wrapped: context.DeadlineExceeded}, "timeout", "timeout"},
 		{"auth", topology.ConnectionError{ConnectionID: privateDetail, Wrapped: &auth.Error{}}, "authentication_failed", "unknown"},
 		{"refused", topology.ConnectionError{ConnectionID: privateDetail, Wrapped: refused}, "connection_refused", "unknown"},
@@ -396,5 +401,150 @@ func TestGridFSDownloadChunkFailureLog(t *testing.T) {
 	var command mongo.CommandError
 	if !errors.As(got, &command) || command.Message != privateDetail || command.Code != 123 {
 		t.Fatalf("download chunk error changed: %v", got)
+	}
+}
+
+func TestWriteFailureLogs(t *testing.T) {
+	ctx := context.Background()
+	rejected := bson.D{{Key: "_id", Value: "secret-marker"}, {Key: "value", Value: privateDetail}}
+	filter := bson.M{"value": "filter-marker"}
+	update := bson.M{"$set": rejected}
+	for _, code := range []int{121, 11000} {
+		for _, tt := range []struct {
+			name, operation, scope string
+			skipDuplicate, index   bool
+			call                   func(Client, bool) error
+		}{
+			{"InsertOne", "insertOne", "MONGO_INSERTONE", true, false, func(c Client, direct bool) error {
+				if direct {
+					_, e := c.Db.Collection("items").InsertOne(ctx, rejected)
+					return e
+				}
+				_, e := c.InsertOne(ctx, "items", rejected)
+				return e
+			}},
+			{"UpdateOne", "updateOne", "MONGO_UPDATEONE", true, false, func(c Client, direct bool) error {
+				if direct {
+					_, e := c.Db.Collection("items").UpdateOne(ctx, filter, update)
+					return e
+				}
+				_, e := c.UpdateOne(ctx, "items", filter, update)
+				return e
+			}},
+			{"UpdateOneResult", "updateOne", "MONGO_UPDATEONE", true, false, func(c Client, direct bool) error {
+				if direct {
+					_, e := c.Db.Collection("items").UpdateOne(ctx, filter, update)
+					return e
+				}
+				_, e := c.UpdateOneResult(ctx, "items", filter, update)
+				return e
+			}},
+			{"UpsertOne", "updateOne", "MONGO_UPDATEONE", true, false, func(c Client, direct bool) error {
+				if direct {
+					_, e := c.Db.Collection("items").UpdateOne(ctx, filter, update, options.UpdateOne().SetUpsert(true))
+					return e
+				}
+				_, e := c.UpsertOne(ctx, "items", filter, update)
+				return e
+			}},
+			{"InsertMany", "insertMany", "MONGO_INSERTMANY", false, false, func(c Client, direct bool) error {
+				if direct {
+					_, e := c.Db.Collection("items").InsertMany(ctx, []interface{}{rejected})
+					return e
+				}
+				_, _, e := c.InsertMany(ctx, "items", []interface{}{rejected}, true)
+				return e
+			}},
+			{"UpdateMany", "updateMany", "MONGO_UPDATEMANY", false, false, func(c Client, direct bool) error {
+				if direct {
+					_, e := c.Db.Collection("items").UpdateMany(ctx, filter, update)
+					return e
+				}
+				_, e := c.UpdateMany(ctx, "items", filter, update)
+				return e
+			}},
+			{"ReplaceOne", "replaceOne", "MONGO_REPLACEONE", false, false, func(c Client, direct bool) error {
+				if direct {
+					_, e := c.Db.Collection("items").ReplaceOne(ctx, filter, rejected)
+					return e
+				}
+				_, e := c.ReplaceOne(ctx, "items", filter, rejected)
+				return e
+			}},
+			{"CreateIndex", "createIndex", "MONGO_CREATE_INDEX", false, true, func(c Client, direct bool) error {
+				if direct {
+					_, e := c.Db.Collection("items").Indexes().CreateOne(ctx, mongo.IndexModel{Keys: bson.D{{Key: "value", Value: 1}}})
+					return e
+				}
+				_, e := c.CreateIndex(ctx, "items", bson.D{{Key: "value", Value: 1}}, nil)
+				return e
+			}},
+			{"CreateTTLIndex", "createTTLIndex", "MONGO_CREATE_TTL_INDEX", false, true, func(c Client, direct bool) error {
+				if direct {
+					_, e := c.Db.Collection("items").Indexes().CreateOne(ctx, mongo.IndexModel{Keys: bson.D{{Key: "value", Value: 1}}, Options: options.Index().SetExpireAfterSeconds(60)})
+					return e
+				}
+				return c.CreateTTLIndex(ctx, "items", "value", 60)
+			}},
+			{"EnsureIndex", "ensureIndex", "MONGO_ENSURE_INDEX", false, true, func(c Client, direct bool) error {
+				if direct {
+					_, e := c.Db.Collection("items").Indexes().CreateOne(ctx, mongo.IndexModel{Keys: bson.D{{Key: "value", Value: 1}}})
+					return e
+				}
+				_, e := c.EnsureIndex(ctx, "items", Index{Keys: []Key{{Field: "value", Order: 1}}})
+				return e
+			}},
+		} {
+			t.Run(fmt.Sprintf("%s/%d", tt.name, code), func(t *testing.T) {
+				details := bson.D{{Key: "failingDocumentId", Value: "secret-marker"}, {Key: "details", Value: bson.D{{Key: "rejectedDocument", Value: rejected}}}}
+				reply := bson.D{{Key: "ok", Value: 1}, {Key: "n", Value: 0}, {Key: "writeErrors", Value: bson.A{bson.D{{Key: "index", Value: 0}, {Key: "code", Value: code}, {Key: "errmsg", Value: "write rejected"}, {Key: "errInfo", Value: details}}}}}
+				if tt.index {
+					reply = bson.D{{Key: "ok", Value: 0}, {Key: "code", Value: code}, {Key: "errmsg", Value: privateDetail}}
+				}
+				baseline, _ := mockMongo(t, reply)
+				want := tt.call(Client{Db: baseline.Database("test")}, true)
+				if want == nil || !strings.Contains(want.Error(), "secret-marker") {
+					t.Fatalf("driver error text must contain secret: %v", want)
+				}
+				connection, _ := mockMongo(t, reply)
+				logger, _ := log.New("standard")
+				var got error
+				output := logOutput(t, func() { got = tt.call(Client{Db: connection.Database("test"), log: logger}, false) })
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("returned error differs from driver: %v, want %v", got, want)
+				}
+				if !tt.index {
+					var info bson.Raw
+					var single mongo.WriteException
+					var bulk mongo.BulkWriteException
+					switch {
+					case errors.As(got, &single):
+						info = single.WriteErrors[0].Details
+					case errors.As(got, &bulk):
+						info = bulk.WriteErrors[0].Details
+					default:
+						t.Fatal("missing typed write error")
+					}
+					if !bytes.Contains(info, []byte("secret-marker")) || !bytes.Contains(info, []byte(privateDetail)) {
+						t.Fatal("returned raw Details lost rejected document")
+					}
+				}
+				if code == 11000 && tt.skipDuplicate {
+					if output != "" {
+						t.Fatalf("expected duplicate logged: %s", output)
+					}
+					return
+				}
+				assertSafeLog(t, output, tt.scope, tt.operation, "items", strconv.Itoa(code))
+				var line log.Line
+				if err := json.Unmarshal([]byte(output), &line); err != nil {
+					t.Fatal(err)
+				}
+				expectedMessage := fmt.Sprintf("operation=%s collection=items error=%d", tt.operation, code)
+				if line.Scope != tt.scope || line.Msg != expectedMessage {
+					t.Fatalf("unexpected log fields: %s %s", line.Scope, line.Msg)
+				}
+			})
+		}
 	}
 }

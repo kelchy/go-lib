@@ -121,7 +121,8 @@ file names and file paths are omitted. Nested transaction write logs remain
 suppressed, and expected outcomes such as `ErrNoDocuments` keep their existing
 logging policy.
 
-Connect and ping logs distinguish `authentication_failed` and `connection_refused`
+Connect and ping logs distinguish `authentication_failed`, `connection_refused`
+and `host_not_found` (typed DNS lookup failures indicating a missing host)
 when the driver retains typed causes, including server-selection snapshots;
 otherwise they use kinds such as `timeout` or `unknown`. Text-only causes cannot
 be distinguished safely. File reads use `not_found` or `permission` when available.
