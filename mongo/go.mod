@@ -1,4 +1,4 @@
-//v1.7.0
+//v1.7.1
 module github.com/kelchy/go-lib/mongo
 
 require (

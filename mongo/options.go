@@ -102,7 +102,7 @@ func (client Client) EnsureIndex(ctx context.Context, collection string, index I
 		Options: opts,
 	})
 	if err != nil {
-		client.log.Error("MONGO_ENSURE_INDEX", err)
+		client.log.Error("MONGO_ENSURE_INDEX", safeLogError("ensureIndex", collection, err))
 	}
 	return name, err
 }

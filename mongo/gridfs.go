@@ -28,7 +28,7 @@ func (client Client) FSlist(transactionCtx context.Context, filter bson.M, sort 
 		"limit": limit,
 	})
 	if e != nil {
-		client.log.Error("MONGO_FSLIST", e)
+		client.log.Error("MONGO_FSLIST", safeLogError("fsList", "fs.files", e))
 		return files, e
 	}
 	return files, e
@@ -45,24 +45,24 @@ func (client Client) FSset(filename string) (int, error) {
 	file := path.Base(filename)
 	data, e := os.ReadFile(filename)
 	if e != nil {
-		client.log.Error("MONGO_FSSET_READ", e)
+		client.log.Error("MONGO_FSSET_READ", safeLogError("fsSetRead", "", e))
 		return -1, e
 	}
 
 	uploadOpts := options.GridFSUpload().SetChunkSizeBytes(1024 * 256) // Mongo default
 	uploadStream, e := bucket.OpenUploadStream(ctx, file, uploadOpts)
 	if e != nil {
-		client.log.Error("MONGO_FSSET_OPEN", e)
+		client.log.Error("MONGO_FSSET_OPEN", safeLogError("fsSetOpen", "", e))
 		return -1, e
 	}
 	filesize, e := uploadStream.Write(data)
 	if e != nil {
 		_ = uploadStream.Close()
-		client.log.Error("MONGO_FSSET_UPLOAD", e)
+		client.log.Error("MONGO_FSSET_UPLOAD", safeLogError("fsSetUpload", "fs.chunks", e))
 		return -1, e
 	}
 	if e = uploadStream.Close(); e != nil {
-		client.log.Error("MONGO_FSSET_CLOSE", e)
+		client.log.Error("MONGO_FSSET_CLOSE", safeLogError("fsSetClose", "", e))
 		return -1, e
 	}
 	return filesize, e
@@ -83,7 +83,7 @@ func (client Client) FSget(filename string) (io.ReadSeeker, error) {
 	// fetch stream and store into a buffer
 	_, e = bucket.DownloadToStreamByName(ctx, filename, &buf)
 	if e != nil {
-		client.log.Error("MONGO_FSGET_DLOAD", e)
+		client.log.Error("MONGO_FSGET_DLOAD", safeLogError("fsGet", "", e))
 		return nil, e
 	}
 
