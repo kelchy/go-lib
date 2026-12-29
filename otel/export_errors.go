@@ -13,8 +13,10 @@ import (
 // response body: avoid credentials in URLs and treat error text as sensitive.
 // This package never adds exporter header values to errors. The handler should
 // return quickly and must not call Shutdown or flush providers on the same client.
-// It may record telemetry on the client. Queue-full span drops and Prometheus
-// scrapes are not covered. Nil preserves the default behavior and cache key.
+// Use Counter or Histogram in the handler. Avoid starting spans there: each
+// causes another export that can fail and call the handler again. Queue-full
+// span drops and Prometheus scrapes are not covered. Nil preserves the default
+// behavior and cache key.
 // With a handler set, the first handler wins for otherwise identical options;
 // function identity is not part of the singleton key.
 func WithExportErrorHandler(handler func(error)) Option {

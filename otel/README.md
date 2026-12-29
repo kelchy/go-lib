@@ -131,9 +131,10 @@ obs, err := otel.NewWithOptions(ctx, endpoint,
 
 The example uses the standard library `log` package. Handle `err` before using
 `obs`. The handler runs synchronously once per failed or partially rejected
-trace or metric export. It should return quickly. It may call `Counter`,
-`Histogram` or `Start` on the client, but must not call `Shutdown` or flush the
-same client's providers. It does not cover queue-full span drops or Prometheus
+trace or metric export. It should return quickly and must not call `Shutdown`
+or flush the same client's providers. Use `Counter` or `Histogram` in the handler.
+Avoid starting spans there: each causes another export that can fail and call
+the handler again. It does not cover queue-full span drops or Prometheus
 scrapes. The process-wide OpenTelemetry error handler remains unchanged.
 
 Errors can contain the endpoint URL and collector response body. Avoid
