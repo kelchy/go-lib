@@ -51,6 +51,10 @@ defer span.End()
 obs.Histogram(ctx, "gen_ai.client.token.usage", 128,
         common.StringAttr("gen_ai.token.type", "input"))
 ```
+- `Start` continues the trace in `ctx`. Use `ctx, span := obs.StartRoot(ctx, "work")`
+  when the work needs its own trace ID and sampling decision. The new root
+  uses the client's `WithSampleRatio` setting and keeps cancellation, deadlines
+  and context values, including baggage. End the span with `defer span.End()`.
 - `Histogram` picks unit and buckets by name, per the OpenTelemetry
   semantic conventions: `*.duration` histograms get unit `s` and
   second-scale buckets (`gen_ai.client.operation.duration` extends to
@@ -61,6 +65,10 @@ obs.Histogram(ctx, "gen_ai.client.token.usage", 128,
   Valid unsampled spans still return their IDs with `sampled=false`. After
   `Extract`, before `Start`, the IDs belong to the remote caller; after
   `Start`, the span ID belongs to the local span. IDs are lowercase hex.
+- Check `otel.IsRecording(ctx)` before computing expensive span attributes.
+  A sampled remote parent and a sampled span that has ended both return
+  `false`, even though `TraceContext` still reports `sampled=true`. A nil
+  context or one without a span also returns `false`.
 - `Counter` implements `common.CounterObserver`, so `common.AddCounter` also
   works. Both ignore negative values and allow zero. Instruments are cached
   by name; attributes use the same conversion as `Histogram`.

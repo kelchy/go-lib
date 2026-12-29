@@ -444,15 +444,31 @@ func (c *Client) Meter(name string) metric.Meter {
 // Start begins a span. The reserved common.SpanKindAttr attribute selects
 // the span kind and is not recorded. ctx can be nil.
 func (c *Client) Start(ctx context.Context, name string, attrs ...common.Attr) (context.Context, common.Span) {
+	return c.startSpan(ctx, name, attrs)
+}
+
+// StartRoot begins a new trace even if ctx carries a local or remote span.
+// The client's sample ratio applies independently of the parent. Cancellation,
+// deadlines and context values (including baggage) still propagate as in Start.
+func (c *Client) StartRoot(ctx context.Context, name string, attrs ...common.Attr) (context.Context, common.Span) {
+	return c.startSpan(ctx, name, attrs, trace.WithNewRoot())
+}
+
+func (c *Client) startSpan(ctx context.Context, name string, attrs []common.Attr, opts ...trace.SpanStartOption) (context.Context, common.Span) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	kvs, kind := toKeyValues(attrs)
-	ctx, span := c.tracer.Start(ctx, name,
-		trace.WithSpanKind(kind),
-		trace.WithAttributes(kvs...),
-	)
+	opts = append(opts, trace.WithSpanKind(kind), trace.WithAttributes(kvs...))
+	ctx, span := c.tracer.Start(ctx, name, opts...)
 	return ctx, &spanWrapper{span: span}
+}
+
+// IsRecording reports whether the current span accepts new data. A remote
+// parent or an ended span can still have a sampled flag in TraceContext.
+// A nil context or one without a span returns false.
+func IsRecording(ctx context.Context) bool {
+	return trace.SpanFromContext(ctx).IsRecording()
 }
 
 // TraceContext returns the lowercase hex trace and span IDs and sampled flag

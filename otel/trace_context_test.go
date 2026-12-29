@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"go.opentelemetry.io/otel/trace"
 )
@@ -22,6 +23,9 @@ func TestTraceContext(t *testing.T) {
 		{"missing span", trace.ContextWithSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, TraceFlags: trace.FlagsSampled}))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if IsRecording(tc.ctx) {
+				t.Fatal("unexpected recording span")
+			}
 			if tid, sid, sampled := TraceContext(tc.ctx); tid != "" || sid != "" || sampled {
 				t.Fatalf("TraceContext = %q, %q, %v", tid, sid, sampled)
 			}
@@ -48,15 +52,71 @@ func TestTraceContextExtractAndStart(t *testing.T) {
 		header := http.Header{}
 		header.Set("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-"+flags)
 		ctx := client.Extract(context.Background(), header)
+		if IsRecording(ctx) {
+			t.Fatal("remote span is recording")
+		}
 		tid, sid, sampled := TraceContext(ctx)
 		if tid != "4bf92f3577b34da6a3ce929d0e0e4736" || sid != "00f067aa0ba902b7" || sampled != (flags == "01") {
 			t.Fatalf("remote TraceContext = %q, %q, %v", tid, sid, sampled)
 		}
 		ctx, span := client.Start(ctx, "local")
 		localTrace, localSpan, localSampled := TraceContext(ctx)
+		recording := IsRecording(ctx)
 		span.End()
+		_, _, endedSampled := TraceContext(ctx)
+		if recording != sampled || IsRecording(ctx) || endedSampled != sampled {
+			t.Fatalf("sampled=%t recording=%t, after End sampled=%t recording=%t", sampled, recording, endedSampled, IsRecording(ctx))
+		}
 		if localTrace != tid || localSpan == "" || localSpan == sid || localSampled != sampled {
 			t.Fatalf("local TraceContext = %q, %q, %v", localTrace, localSpan, localSampled)
 		}
+	}
+}
+
+func TestStartRoot(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+	client, err := NewWithOptions(t.Context(), "", WithPrometheus(), WithSampleRatio(0), WithLogger("empty"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Shutdown(context.Background()) }()
+
+	type requestKey struct{}
+	ctx := context.WithValue(t.Context(), requestKey{}, "job")
+
+	// The remote caller samples this request, while the local sampler drops new traces.
+	header := http.Header{"Traceparent": {"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"}}
+	remote := client.Extract(ctx, header)
+	local, span := client.Start(remote, "parent")
+	defer span.End()
+	if !IsRecording(local) {
+		t.Fatal("Start did not inherit the sampled parent")
+	}
+
+	for name, source := range map[string]context.Context{"remote": remote, "local": local} {
+		t.Run(name, func(t *testing.T) {
+			deadline := time.Now().Add(time.Minute)
+			parent, cancel := context.WithDeadline(source, deadline)
+			defer cancel()
+			parentID, _, _ := TraceContext(parent)
+			root, work := client.StartRoot(parent, "work")
+			defer work.End()
+			rootID, _, sampled := TraceContext(root)
+			if rootID == "" || rootID == parentID || sampled || IsRecording(root) {
+				t.Fatalf("expected a new unsampled trace, got %q sampled=%t", rootID, sampled)
+			}
+			child, step := client.Start(root, "step")
+			defer step.End()
+			if childID, _, sampled := TraceContext(child); childID != rootID || sampled {
+				t.Fatalf("child trace = %q sampled=%t, want %q and false", childID, sampled, rootID)
+			}
+			if got, ok := root.Deadline(); !ok || !got.Equal(deadline) || root.Value(requestKey{}) != "job" {
+				t.Fatal("root lost the deadline or request value")
+			}
+			cancel()
+			if root.Err() != context.Canceled {
+				t.Fatal("root lost cancellation")
+			}
+		})
 	}
 }

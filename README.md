@@ -136,6 +136,10 @@ Metrics push over OTLP, or expose `obs.PrometheusHandler()` at `/metrics`
 for Prometheus/Alloy scraping with `otel.WithPrometheus()` — traces still
 push. Skip the singleton entirely and your build imports no OpenTelemetry.
 
+Use `obs.StartRoot(ctx, "work")` to start a new trace while keeping the
+request's deadline and cancellation. Use `otel.IsRecording(ctx)` to check
+whether the current span can still accept data.
+
 ## Requirements
 
 - Go 1.27.0 or later (all modules standardise on the same Go version;
