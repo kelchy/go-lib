@@ -26,6 +26,33 @@ Mongo, e := mongo.New(uri)
                 router.JSON(w, r, res)
         }
 ```
+- Read only some fields with "projection" (a bson.D, bson.M or map[string]interface{}) on Find, FindInto and FindOne, so fields a reader must never load (secrets, credentials, personal data) stay on the server. Absent or nil returns whole documents, as before. An option of the wrong type ("projection", "skip", "limit", "sort", "order", "sorts") is an error, not a panic. Upgrade note: a "sorts" value that is not a bson.D used to be ignored silently and is now an error, so a caller that relied on it being ignored will see a new error after upgrading
+```
+        docs, e := Mongo.Find(ctx, "users", bson.M{"_id": id}, map[string]interface{}{
+                "projection": bson.D{{Key: "password_hash", Value: 0}}})
+```
+- Sort on several keys (ties broken in order), with "sorts" instead of "sort"/"order"
+```
+        docs, e := Mongo.Find(ctx, "lines", bson.M{"tenant_id": t}, map[string]interface{}{
+                "sorts": bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}, "limit": int64(100)})
+```
+- Ensure an index (named, unique, partial, compound or TTL) without importing the driver
+```
+        _, e := Mongo.EnsureIndex(ctx, "deliveries", mongo.Index{
+                Name:    "claim_due",
+                Keys:    []mongo.Key{{Field: "state", Order: 1}, {Field: "due", Order: 1}},
+                Partial: map[string]any{"state": "queued"},
+        })
+```
+- Claim a doc atomically: update the first match and get it back (ErrNoDocuments when none match, not logged)
+```
+        res, e := Mongo.ClaimOne(ctx, "deliveries", map[string]any{"state": "queued"},
+                map[string]any{"$set": map[string]any{"state": "sending"}},
+                mongo.ClaimOptions{Sort: []mongo.Key{{Field: "due", Order: 1}}, ReturnAfter: true})
+        if errors.Is(e, mongo.ErrNoDocuments) {
+                // nothing to claim
+        }
+```
 - Insert file in gridFS
 ```
         filesize, e := Mongo.FSset("/tmp/cdr.csv")
@@ -68,5 +95,57 @@ Mongo, e := mongo.New(uri)
 			},
         },
     }
-   response, err := mongoClient.Transaction(actions)
+   response, err := mongoClient.Transaction(actions, 10)
 ```
+
+Failed transaction writes log only the operation, collection name and a numeric
+server error code or fixed error kind (`canceled`, `timeout`, `network`, `write`
+or `unknown`). Documents, filters, updates and raw error messages are omitted,
+including from the nested write methods. Returned errors are unchanged. Direct
+write calls outside a transaction retain their existing logging behavior.
+
+## Optional command telemetry
+
+`NewWithOptions(ctx, uri, mongo.WithObserver(observer))` accepts a
+`common.Observer` at construction. Like `NewContext`, it requires a database
+name in the URI. `New` keeps its legacy behavior and does not require one.
+Nil observers, including typed nil pointers, install no monitor and emit nothing.
+
+```go
+import (
+    "context"
+
+    "github.com/kelchy/go-lib/common"
+    "github.com/kelchy/go-lib/mongo"
+)
+
+func connect(ctx context.Context, uri string, observer common.Observer) (mongo.Client, error) {
+    return mongo.NewWithOptions(ctx, uri, mongo.WithObserver(observer))
+}
+```
+
+Each monitored command (including the constructor's ping and each retry) starts
+one client span `mongo.<command>` under the caller's context, with
+`mongo.command` and `mongo.database`. It ends with `mongo.result`: `ok`, `write`,
+`command`, `canceled`, `timeout` or `network`. Failures add `error.type`, a numeric
+server code when available, otherwise a fixed error kind. Span status is set
+when the observer supports it; no error events or raw errors are recorded.
+Replies with `writeErrors` or `writeConcernError` count as failed writes even
+when the driver reports the command as succeeded. Client-level `bulkWrite`
+replies with a positive `nErrors` also count as failed writes: only the first
+failed entry's numeric code in `cursor.firstBatch` is inspected. Other commands'
+cursors are never inspected. The first write error's numeric code is used, with
+`write` as a fallback for a missing or invalid code, or a bulk error outside the
+first batch.
+Reading these codes never modifies the reply or the caller's result or error.
+Unacknowledged writes report successful transmission, not server acceptance.
+
+The histogram `mongo.command.duration` records the driver's command duration in
+seconds, labeled by `mongo.command`, `mongo.result`, and `error.type` on failure.
+Database names are span-only to keep metric cardinality low. Server selection
+and connection checkout failures before a command starts emit no command span;
+streaming replies without a new command emit none either.
+
+Command bodies, filters, replies, document values, collection names, connection
+URIs, credentials and error messages (including `errmsg`, `keyValue` and
+`keyPattern`) are never sent to the observer. The existing logger is unchanged.

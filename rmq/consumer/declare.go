@@ -1,6 +1,7 @@
 package rabbitmq
 
 import (
+	"github.com/kelchy/go-lib/log"
 	"github.com/kelchy/go-lib/rmq/consumer/internal/channelmanager"
 	"github.com/kelchy/go-lib/rmq/consumer/internal/logger"
 )
@@ -96,12 +97,13 @@ func DeclareExchange(
 	options ExchangeOptions,
 ) error {
 	// Creates a new channel manager
-	chanManager, err := channelmanager.NewChannelManager(conn.connectionManager, logger.DefaultLogger, conn.connectionManager.ReconnectInterval)
+	errLogger, _ := log.New("erroronly")
+	chanManager, err := channelmanager.NewChannelManager(conn.connectionManager, errLogger, conn.connectionManager.ReconnectInterval)
 	if err != nil {
 		return err
 	}
 	// Close the channel manager when done
-	defer chanManager.Close()
+	defer func() { _ = chanManager.Close() }()
 	return declareExchange(chanManager, options)
 }
 
@@ -111,12 +113,13 @@ func DeclareQueue(
 	options QueueOptions,
 ) error {
 	// Creates a new channel manager
-	chanManager, err := channelmanager.NewChannelManager(conn.connectionManager, logger.DefaultLogger, conn.connectionManager.ReconnectInterval)
+	errLogger, _ := log.New("erroronly")
+	chanManager, err := channelmanager.NewChannelManager(conn.connectionManager, errLogger, conn.connectionManager.ReconnectInterval)
 	if err != nil {
 		return err
 	}
 	// Close the channel manager when done
-	defer chanManager.Close()
+	defer func() { _ = chanManager.Close() }()
 	return declareQueue(chanManager, options)
 }
 
@@ -131,7 +134,7 @@ func DeclareBinding(
 		return err
 	}
 	// Close the channel manager when done
-	defer chanManager.Close()
+	defer func() { _ = chanManager.Close() }()
 	if err := chanManager.QueueBindSafe(
 		options.QueueName,
 		options.RoutingKey,
