@@ -172,7 +172,7 @@ func pumpOut(ctx context.Context, channel Channel, session Session, onEvent func
 		switch event.Type {
 		case EventAgentMessage:
 			reply := Message{Text: event.Text, Metadata: state.replyMetadata()}
-			if err := channel.WriteMessage(ctx, reply); err != nil {
+			if err := writeReply(ctx, channel, event, reply); err != nil {
 				return err
 			}
 		case EventTurnComplete:
@@ -186,4 +186,19 @@ func pumpOut(ctx context.Context, channel Channel, session Session, onEvent func
 			return nil
 		}
 	}
+}
+
+// writeReply writes one reply in the context of the session that
+// produced it, so an observed channel's send joins the turn's
+// trace, while still cancelling with Bridge's own context.
+// Sessions that carry no context fall back to Bridge's.
+func writeReply(ctx context.Context, channel Channel, event Event, reply Message) error {
+	if event.ctx == nil {
+		return channel.WriteMessage(ctx, reply)
+	}
+	writeCtx, cancel := context.WithCancel(event.ctx)
+	stop := context.AfterFunc(ctx, cancel)
+	defer stop()
+	defer cancel()
+	return channel.WriteMessage(writeCtx, reply)
 }

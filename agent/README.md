@@ -78,6 +78,11 @@ harness, e := agent.New(model,
         agent.WithMemory(agentconvex.FromEnv()), // CONVEX_URL + CONVEX_DEPLOY_KEY
 )
 ```
+  `Message.ProviderData` is optional opaque provider data (`[]byte`, base64
+  in JSON), like `ToolCall.Signature` for an entire turn. The harness never
+  interprets it. Custom memory must round-trip it unchanged; in-memory and
+  Convex memory already do. Convex stores message JSON as a string, so its
+  existing schema and template need no migration and old messages still load.
 - Observability: plug an observer in and the harness emits `invoke_agent`,
   `chat` and `execute_tool` spans plus token/duration metrics, following
   the OpenTelemetry GenAI semantic conventions. The otel module's
@@ -127,6 +132,33 @@ harness, e := agent.New(model,
         agent.WithTools(...),
 )
 ```
+- A backup model is optional: `agent/fallback` wraps a primary and a
+  backup into one `agent.Model`. Each completion goes to the primary; when
+  it fails (an overload, a rate limit, an outage), the same request goes
+  to the backup. It switches per model call, so a run that already ran
+  tools carries on without running them again. A cancelled context never
+  falls back, and when both models fail the error holds both causes.
+  Histories can mix providers: Gemini sends a placeholder thought
+  signature with the first unsigned tool call of a turn — another
+  provider's call, or one stored before signatures were carried — and
+  Anthropic renames repeated tool-call IDs from other providers, with
+  their results. `agent/openai` uses Responses for its default `gpt-6.2-sol`
+  (including when named explicitly), and offers `WithResponsesAPI()`
+  for compatible Responses endpoints. It replays reasoning and message
+  phases from `Message.ProviderData` only for matching models, endpoint
+  hosts and unedited text/tool calls; other connectors ignore that field.
+  This lets a Responses primary fall back to Gemini, Anthropic or
+  Chat-mode OpenAI using the same history. See [openai/README.md](openai/README.md).
+```
+primary, e := gemini.New("", "")
+backup, e := anthropic.New("", "")
+model, e := fallback.New(primary, backup,
+        fallback.WithOnFallback(func(e error) { log.Error("MODEL_FALLBACK", e) }),
+)
+harness, e := agent.New(model, agent.WithSystemPrompt("..."))
+```
+  `fallback.WithShouldFallback(func(error) bool)` narrows which errors
+  switch; by default every primary error does.
 - Using several providers is several harnesses in one program — pick
   any subset: the first leads, the rest plug in as subagent tools. See
   `example/providers` for a runnable version
@@ -193,4 +225,51 @@ e = voice.Bridge(ctx, media, session, voice.MuLawFormat())
   Connect (instructions, tools, approval, memory, observer)
   override the harness for that session, unset fields keep the
   harness's. Built-in channels: stdin/stdout and a REST gateway
-  (webhook in, POST out). See `text/example`.
+  (webhook in, POST out). `text.WithObserver(obs)` on the REST
+  channel observes each reply send like the http client (client
+  span, `http.client.request.duration`, trace context injected to
+  the gateway); pass the same observer in `text.Config` so the
+  send joins the turn's trace under the session's `invoke_agent`
+  span. Without an observer, sends are unchanged. Every REST send
+  carries an `Idempotency-Key` header —
+  `Metadata["idempotency_key"]` if the app sets it, else
+  `Message.ID`, else a new random key — so a gateway that honours
+  it never delivers one send twice. See `text/example`.
+
+### Grouping quick inbound texts
+
+```go
+channel, err := text.NewRESTChannel("", "", text.WithQuietPeriod(time.Second))
+// Check err, mount channel.WebhookHandler(), then pass channel to Route or Bridge.
+```
+
+Set the quiet period once at setup. Unset or zero preserves immediate delivery,
+including commands; negative durations are rejected. Enabled grouping treats
+commands as ordinary text. Construction starts no background work. The first
+`ReadMessage` context owns the grouping reader and timers; cancel it when done.
+Each channel has independent state. Later read contexts only cancel their wait.
+
+Custom channels can use `NewBurstChannel(ctx, channel, BurstConfig{QuietPeriod:
+time.Second})`; the underlying channel must unblock reads on cancellation.
+Wrapping an already grouped channel returns it unchanged, avoiding double grouping.
+This adds no sessions or per-sender handlers. Each nonblank text restarts its
+key's quiet period; blank keys/texts are ignored. Keys default to
+`Metadata["sender"]`; custom wrappers can set `Key` to match a custom Route key.
+No numeric-sender filtering is applied. Nonempty message IDs are deduplicated
+across all keys: after 5000 remembered IDs, the oldest 2500 are evicted when
+another ID arrives. Empty IDs are never deduplicated; memory is process-local.
+
+`EventTime` extracts event timestamps; absent/zero timestamps use `Now`
+(default `time.Now`). Groups sort stably by timestamp and join original text
+with newlines. The latest event-time message supplies ID and a copied metadata
+map, with arrival order breaking ties. No constituent-event list or reply
+permission is synthesized. Writes pass through unchanged, including errors.
+`AfterFunc` permits deterministic scheduling in tests; it must schedule callbacks
+asynchronously and return a cancellation function.
+
+EOF immediately flushes pending groups in lexical key order, then returns EOF
+after queued turns drain. Other read errors discard undelivered groups and are
+returned unchanged. Lifecycle cancellation discards undelivered groups and
+returns its context error; already-dispatched turns are owned by Route/Bridge.
+With a custom wrapper, cancelling a ReadMessage context only cancels that wait. A busy sender's timer
+does not delay another sender; queued output and pending text have no size bound.

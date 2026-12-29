@@ -40,4 +40,17 @@ func TestExtractAndSetStatus(t *testing.T) {
 	status.SetStatus(common.SpanStatusFailure)
 	status.SetStatus(common.SpanStatusUnset)
 	span.End()
+
+	out := http.Header{}
+	client.Inject(ctx, out)
+	if got := out.Get("traceparent"); got == "" {
+		t.Fatal("Inject set no traceparent")
+	} else if roundTrip := client.Extract(nil, out); trace.SpanContextFromContext(roundTrip).TraceID() != sc.TraceID() { //nolint:staticcheck // nil ctx is part of the API contract
+		t.Fatalf("injected traceparent %q does not round-trip", got)
+	}
+	empty := http.Header{}
+	client.Inject(nil, empty) //nolint:staticcheck // nil ctx is part of the API contract
+	if got := empty.Get("traceparent"); got != "" {
+		t.Fatalf("nil ctx injected %q", got)
+	}
 }
