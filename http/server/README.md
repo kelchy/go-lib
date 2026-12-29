@@ -79,16 +79,40 @@ query strings and bodies are never recorded, and log-skip paths (`/` by
 default) are not observed. Without an observer nothing is emitted and
 no OpenTelemetry dependency is imported.
 
-```
-	// internal listener: callers are your own services, trust their
-	// trace context so distributed traces stay joined up
-	rtr, err := server.NewWithOptions(&server.Options{
-		TrustIncomingTraceContext: true,
-	})
+Trust is per listener, not a list of named services: there is no
+allowlist to add a service to. A service is trusted by reaching the
+internal listener, so keep that port reachable only by your own
+services (cluster-internal, off the load balancer) and serve public
+traffic from a separate router that leaves the option off:
 
-	obs, _ := otel.New("") // OTEL_EXPORTER_OTLP_ENDPOINT
-	defer obs.Shutdown(context.Background())
-	rtr.SetObserver(obs)
+```go
+obs, _ := otel.New("") // OTEL_EXPORTER_OTLP_ENDPOINT
+defer obs.Shutdown(context.Background())
+
+// public listener: option omitted, incoming trace context dropped
+public, _ := server.NewWithOptions(&server.Options{})
+public.SetObserver(obs)
+public.Get("/welcome", welcome)
+go public.Run("http", ":8080")
+
+// internal listener: only your own services can reach :8081, so
+// trust their trace context and keep distributed traces joined up
+internal, _ := server.NewWithOptions(&server.Options{
+	TrustIncomingTraceContext: true,
+})
+internal.SetObserver(obs)
+internal.Get("/internal/welcome", welcome)
+internal.Run("http", ":8081")
+```
+
+The caller side needs no trust option: an `http/client` with the same
+observer injects `traceparent` into outgoing requests, and the
+internal listener above continues that trace:
+
+```go
+c, _ := client.New()
+c.SetObserver(obs) // same otel singleton as the server
+res := c.Get(ctx, "http://orders.internal:8081/internal/welcome", nil, nil)
 ```
 
 ### Client IP
