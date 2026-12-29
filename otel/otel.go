@@ -69,15 +69,16 @@ var _ common.Observer = (*Client)(nil)
 var _ common.CounterObserver = (*Client)(nil)
 
 type config struct {
-	serviceName    string
-	serviceVersion string
-	instanceID     string
-	headers        map[string]string
-	sampleRatio    float64
-	resourceAttrs  map[string]interface{}
-	logType        string
-	global         bool
-	prometheus     bool
+	exportErrorHandler func(error)
+	serviceName        string
+	serviceVersion     string
+	instanceID         string
+	headers            map[string]string
+	sampleRatio        float64
+	resourceAttrs      map[string]interface{}
+	logType            string
+	global             bool
+	prometheus         bool
 }
 
 // Option configures a Client at construction.
@@ -250,6 +251,10 @@ func build(ctx context.Context, endpoint string, cfg config, l log.Log, key stri
 		if err != nil {
 			return nil, err
 		}
+		if cfg.exportErrorHandler != nil {
+			traceExporter = traceErrorExporter{traceExporter, cfg.exportErrorHandler}
+			metricExporter = metricErrorExporter{metricExporter, cfg.exportErrorHandler}
+		}
 		readers = append(readers, sdkmetric.NewPeriodicReader(metricExporter))
 	}
 	if cfg.prometheus {
@@ -390,6 +395,9 @@ func mergeHeaders(optionHeaders map[string]string) (map[string]string, error) {
 
 func cacheKey(endpoint string, cfg config) string {
 	var b strings.Builder
+	if cfg.exportErrorHandler != nil {
+		b.WriteString("export-error-handler|")
+	}
 	fmt.Fprintf(&b, "%s|%s|%s|%s|%g|%t|%t", endpoint, cfg.serviceName, cfg.serviceVersion, cfg.instanceID, cfg.sampleRatio, cfg.global, cfg.prometheus)
 	for _, k := range sortedKeys(cfg.headers) {
 		fmt.Fprintf(&b, "|h:%s=%s", k, cfg.headers[k])

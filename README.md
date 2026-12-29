@@ -109,7 +109,7 @@ and releases independently (see [Releases](#releases)).
 
 | Module | Purpose |
 |---|---|
-| [`otel`](otel/README.md) | OpenTelemetry singleton: one client owns tracer/meter providers and the OTLP/HTTP exporter, plugs into every go-lib observer hook, trace context IDs, counters, optional Prometheus scrape endpoint. |
+| [`otel`](otel/README.md) | OpenTelemetry singleton: one client owns tracer/meter providers and the OTLP/HTTP exporter, plugs into every go-lib observer hook, trace context IDs, counters, failed-export handler, optional Prometheus scrape endpoint. |
 | [`common`](common/README.md) | Shared contracts, notably `common.Observer` — the dependency-free observability interface packages accept, so cores import no OpenTelemetry. |
 | [`log`](log/README.md) | Scoped structured logging used across go-lib (`AGENT_*`, `OTEL_*`, …), plain or JSON. |
 
