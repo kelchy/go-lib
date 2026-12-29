@@ -139,14 +139,15 @@ func TestNewValidation(t *testing.T) {
 	load := func(context.Context, string) (string, error) { return "", nil }
 	loadAll := func(context.Context) (map[string]string, error) { return nil, nil }
 	for name, cfg := range map[string]cache.Config[string, string]{
-		"bad mode":          {Mode: cache.Mode(9), Load: load},
-		"no load":           {},
-		"periodic no all":   {Mode: cache.Periodic, Every: time.Second},
-		"ttl no ttl":        {Mode: cache.TTL, Load: load},
-		"periodic no every": {Mode: cache.Periodic, LoadAll: loadAll},
-		"negative timeout":  {Load: load, Timeout: -time.Second},
-		"negative maxstale": {Load: load, MaxStale: -time.Second},
-		"negative missttl":  {Load: load, MissTTL: -time.Second},
+		"bad mode":            {Mode: cache.Mode(9), Load: load},
+		"no load":             {},
+		"periodic no all":     {Mode: cache.Periodic, Every: time.Second},
+		"ttl no ttl":          {Mode: cache.TTL, Load: load},
+		"periodic no every":   {Mode: cache.Periodic, LoadAll: loadAll},
+		"negative timeout":    {Load: load, Timeout: -time.Second},
+		"negative maxstale":   {Load: load, MaxStale: -time.Second},
+		"negative missttl":    {Load: load, MissTTL: -time.Second},
+		"negative maxentries": {Load: load, MaxEntries: -1},
 	} {
 		if _, err := cache.New(cfg); err == nil {
 			t.Errorf("%s: expected error", name)
