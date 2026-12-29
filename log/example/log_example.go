@@ -2,11 +2,12 @@ package main
 
 import (
 	"errors"
+
 	Log "github.com/kelchy/go-lib/log"
 )
 
 func main() {
-	log, err := Log.New("standard")	// or empty string
+	log, err := Log.New("standard") // or empty string
 	if err != nil {
 		panic(err)
 	}
@@ -15,14 +16,22 @@ func main() {
 
 	empty, _ := Log.New("empty")
 	empty.Out("Empty: You should", "not see this")
-	empty.Error("Empty", errors.New("You should not see this"))
+	empty.Error("Empty", errors.New("you should not see this"))
 
 	erroronly, _ := Log.New("erroronly")
 	// by default, would be in json
 	erroronly.Out("Erroronly: You should", "not see this")
-	erroronly.Error("Erroronly", errors.New("You should see this"))
+	erroronly.Error("Erroronly", errors.New("you should see this"))
 
 	// turn off json logging
 	erroronly.JSONDisable()
-	erroronly.Error("Erroronly", errors.New("You should not see this as json"))
+	erroronly.Error("Erroronly", errors.New("you should not see this as json"))
+
+	logger, _ := Log.NewExtended("standard")
+	contextData := Log.ContextData{TraceID: "trace123", UserID: "external456", Tenant: "tenantABC"}
+	logger.Info("scope", contextData, "some data", "a message")
+	logger.Error("scope", contextData, errors.New("an error occurred"), "some data", "a message")
+	logger.Out("scope", contextData, "some data", "a message")
+	logger.Debug("scope", contextData, "some data", "a message")
+
 }
