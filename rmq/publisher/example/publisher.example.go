@@ -20,7 +20,7 @@ func main() {
 		fmt.Println(err)
 		return
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	publisher, err := rabbitmq.NewPublisher(
 		conn,
@@ -37,7 +37,7 @@ func main() {
 
 	publisher.NotifyReturn(func(r rabbitmq.Return) {
 		// To handle returned messages
-		fmt.Println("err message returned from server: ", string(r.MessageId), (r.Body))
+		fmt.Println("err message returned from server: ", string(r.MessageId), string(r.Body))
 	})
 
 	publisher.NotifyPublish(func(c rabbitmq.Confirmation) {
