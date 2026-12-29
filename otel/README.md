@@ -51,6 +51,10 @@ defer span.End()
 obs.Histogram(ctx, "gen_ai.client.token.usage", 128,
         common.StringAttr("gen_ai.token.type", "input"))
 ```
+- `Start` continues the trace in `ctx`. Use `ctx, span := obs.StartRoot(ctx, "work")`
+  when the work needs its own trace ID and sampling decision. The new root
+  uses the client's `WithSampleRatio` setting and keeps cancellation, deadlines
+  and context values, including baggage. End the span with `defer span.End()`.
 - `Histogram` picks unit and buckets by name, per the OpenTelemetry
   semantic conventions: `*.duration` histograms get unit `s` and
   second-scale buckets (`gen_ai.client.operation.duration` extends to
@@ -61,6 +65,10 @@ obs.Histogram(ctx, "gen_ai.client.token.usage", 128,
   Valid unsampled spans still return their IDs with `sampled=false`. After
   `Extract`, before `Start`, the IDs belong to the remote caller; after
   `Start`, the span ID belongs to the local span. IDs are lowercase hex.
+- Check `otel.IsRecording(ctx)` before computing expensive span attributes.
+  A sampled remote parent and a sampled span that has ended both return
+  `false`, even though `TraceContext` still reports `sampled=true`. A nil
+  context or one without a span also returns `false`.
 - `Counter` implements `common.CounterObserver`, so `common.AddCounter` also
   works. Both ignore negative values and allow zero. Instruments are cached
   by name; attributes use the same conversion as `Histogram`.
@@ -118,3 +126,34 @@ router.Get("/metrics", obs.PrometheusHandler().ServeHTTP)
   `WithPrometheus`, so mounting it unconditionally is safe. Only this
   module gains the Prometheus exporter dependency; core and http
   modules import neither OpenTelemetry nor Prometheus.
+
+## Export errors
+
+```go
+var exportFailures atomic.Uint64
+obs, err := otel.NewWithOptions(ctx, endpoint,
+        otel.WithExportErrorHandler(func(error) {
+                exportFailures.Add(1)
+        }),
+)
+```
+
+The example uses the standard library `sync/atomic` package. Handle `err` before using
+`obs`. The handler runs synchronously once per failed or partially rejected
+trace or metric export. It should return quickly and must not call `Shutdown`
+or flush the same client's providers. Use `Counter` or `Histogram` in the handler.
+Avoid starting spans there: each causes another export that can fail and call
+the handler again. It does not cover queue-full span drops or Prometheus
+scrapes. With a handler set, export errors go only to it, bypassing the
+process-wide OpenTelemetry handler, which prints to stderr by default. Without
+a handler, the existing process-wide error reporting is unchanged. Non-export
+errors still go to the process-wide handler.
+A failed final metric export is handled rather than returned by `Shutdown`;
+exporter shutdown errors and expired context errors are still returned.
+
+Errors can contain the endpoint URL and collector response body. Avoid
+credentials in URLs and treat the text as sensitive; go-lib never adds exporter
+header values to errors. A collector can still echo sensitive data in its body.
+Nil preserves default behavior. Setting a handler adds only its presence to the
+singleton key: for otherwise identical options, the first client's handler wins,
+even if later calls supply a different function.
