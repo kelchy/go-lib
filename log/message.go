@@ -1,6 +1,7 @@
 package log
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -50,5 +51,5 @@ func GetErrorLogMessage(traceID string, tenant string, userID string, errorMsg e
 
 	parts = append(parts, fmt.Sprintf("error:%+v", errorMsg))
 
-	return fmt.Errorf(strings.Join(parts, "; "))
+	return errors.New(strings.Join(parts, "; "))
 }

@@ -4,7 +4,7 @@ import (
 	"errors"
 	"bytes"
 	"encoding/json"
-	"io/ioutil"
+	"io"
 	"net/http"
 	"testing"
 
@@ -22,7 +22,7 @@ func TestHTMLparse(t *testing.T) {
 		{
 			name: "valid HTML response",
 			response: &http.Response{
-				Body: ioutil.NopCloser(bytes.NewBufferString("<html><body>Hello, World!</body></html>")),
+				Body: io.NopCloser(bytes.NewBufferString("<html><body>Hello, World!</body></html>")),
 			},
 			expectHTML: "<html><body>Hello, World!</body></html>",
 			expectErr:  false,
@@ -30,7 +30,7 @@ func TestHTMLparse(t *testing.T) {
 		{
 			name: "empty HTML response",
 			response: &http.Response{
-				Body: ioutil.NopCloser(bytes.NewBufferString("")),
+				Body: io.NopCloser(bytes.NewBufferString("")),
 			},
 			expectHTML: "",
 			expectErr:  false,
@@ -38,7 +38,7 @@ func TestHTMLparse(t *testing.T) {
 		{
 			name: "response with non-HTML content",
 			response: &http.Response{
-				Body: ioutil.NopCloser(bytes.NewBufferString("This is plain text")),
+				Body: io.NopCloser(bytes.NewBufferString("This is plain text")),
 			},
 			expectHTML: "This is plain text",
 			expectErr:  false,
@@ -46,7 +46,7 @@ func TestHTMLparse(t *testing.T) {
 		{
             name: "response with error in copying body",
             response: &http.Response{
-                Body: ioutil.NopCloser(&errorReader{}),
+                Body: io.NopCloser(&errorReader{}),
             },
             initialErr: nil,
             expectHTML: "",
@@ -55,7 +55,7 @@ func TestHTMLparse(t *testing.T) {
         {
             name: "initial error in Res struct",
             response: &http.Response{
-                Body: ioutil.NopCloser(bytes.NewBufferString("<html><body>Hello, World!</body></html>")),
+                Body: io.NopCloser(bytes.NewBufferString("<html><body>Hello, World!</body></html>")),
             },
             initialErr: errors.New("initial error"),
             expectHTML: "",
@@ -103,7 +103,7 @@ func TestJSONparse(t *testing.T) {
 		{
             name: "valid JSON response",
             response: &http.Response{
-                Body: ioutil.NopCloser(bytes.NewBufferString(`{"message": "Hello, World!"}`)),
+                Body: io.NopCloser(bytes.NewBufferString(`{"message": "Hello, World!"}`)),
             },
             initialErr: nil,
             expectJSON: json.RawMessage(`{"message": "Hello, World!"}`),
@@ -112,7 +112,7 @@ func TestJSONparse(t *testing.T) {
         {
             name: "invalid JSON response",
             response: &http.Response{
-                Body: ioutil.NopCloser(bytes.NewBufferString(`{message: "Hello, World!"}`)),
+                Body: io.NopCloser(bytes.NewBufferString(`{message: "Hello, World!"}`)),
             },
             initialErr: nil,
             expectJSON: nil,
@@ -121,7 +121,7 @@ func TestJSONparse(t *testing.T) {
         {
             name: "empty JSON response",
             response: &http.Response{
-                Body: ioutil.NopCloser(bytes.NewBufferString("")),
+                Body: io.NopCloser(bytes.NewBufferString("")),
             },
             initialErr: nil,
             expectJSON: nil,
@@ -130,7 +130,7 @@ func TestJSONparse(t *testing.T) {
         {
             name: "response with error in decoding body",
             response: &http.Response{
-                Body: ioutil.NopCloser(&errorReader{}),
+                Body: io.NopCloser(&errorReader{}),
             },
             initialErr: nil,
             expectJSON: nil,
@@ -139,7 +139,7 @@ func TestJSONparse(t *testing.T) {
         {
             name: "initial error in Res struct",
             response: &http.Response{
-                Body: ioutil.NopCloser(bytes.NewBufferString(`{"message": "Hello, World!"}`)),
+                Body: io.NopCloser(bytes.NewBufferString(`{"message": "Hello, World!"}`)),
             },
             initialErr: errors.New("initial error"),
             expectJSON: nil,

@@ -104,7 +104,7 @@ func TestRateLimitedClient_RateLimiting(t *testing.T) {
 	// Create a test server
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"status": "ok"}`))
+		_, _ = w.Write([]byte(`{"status": "ok"}`))
 	}))
 	defer server.Close()
 
@@ -153,7 +153,7 @@ func TestRateLimitedClient_ContextCancellation(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(100 * time.Millisecond)
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"status": "ok"}`))
+		_, _ = w.Write([]byte(`{"status": "ok"}`))
 	}))
 	defer server.Close()
 
@@ -179,7 +179,7 @@ func TestRateLimitedClient_Methods(t *testing.T) {
 	// Create a test server
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"method": "` + r.Method + `"}`))
+		_, _ = w.Write([]byte(`{"method": "` + r.Method + `"}`))
 	}))
 	defer server.Close()
 
@@ -225,8 +225,8 @@ func TestRateLimitedClient_SetTimeout(t *testing.T) {
 	client.SetTimeout(5000)
 
 	// Verify timeout was set on underlying client
-	if client.Client.timeout != 5000 {
-		t.Errorf("SetTimeout() timeout = %d, want %d", client.Client.timeout, 5000)
+	if client.timeout != 5000 {
+		t.Errorf("SetTimeout() timeout = %d, want %d", client.timeout, 5000)
 	}
 }
 
@@ -253,13 +253,13 @@ func TestRateLimitedClient_SetJSON(t *testing.T) {
 	client.SetJSON(false)
 
 	// Verify JSON setting was applied
-	if client.Client.JSON != false {
-		t.Errorf("SetJSON() JSON = %v, want %v", client.Client.JSON, false)
+	if client.JSON != false {
+		t.Errorf("SetJSON() JSON = %v, want %v", client.JSON, false)
 	}
 
 	client.SetJSON(true)
-	if client.Client.JSON != true {
-		t.Errorf("SetJSON() JSON = %v, want %v", client.Client.JSON, true)
+	if client.JSON != true {
+		t.Errorf("SetJSON() JSON = %v, want %v", client.JSON, true)
 	}
 }
 
@@ -267,7 +267,7 @@ func TestRateLimitedClient_BurstBehavior(t *testing.T) {
 	// Create a test server
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"status": "ok"}`))
+		_, _ = w.Write([]byte(`{"status": "ok"}`))
 	}))
 	defer server.Close()
 
