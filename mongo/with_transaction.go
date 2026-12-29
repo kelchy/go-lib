@@ -5,7 +5,7 @@ import (
 	"errors"
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
- "go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.mongodb.org/mongo-driver/v2/mongo/readconcern"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
@@ -16,12 +16,12 @@ import (
 // database errors unchanged and avoid side effects outside the database.
 func (client Client) WithTransaction(ctx context.Context, fn func(ctx context.Context) error) error {
 	return withTransaction(ctx, fn, func() (*mongo.Session, error) {
- return client.Connection.StartSession()
- })
+		return client.Connection.StartSession()
+	})
 }
 
 func withTransaction(ctx context.Context, fn func(context.Context) error, startSession func() (*mongo.Session, error)) error {
- if fn == nil {
+	if fn == nil {
 		return errors.New("mongo: transaction callback must not be nil")
 	}
 	if err := ctx.Err(); err != nil {
