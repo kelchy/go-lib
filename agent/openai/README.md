@@ -1,12 +1,9 @@
 # OpenAI Connector
 OpenAI provider connector for the agent harness. It implements
-`agent.Model` over Chat Completions (the default) or the opt-in
-Responses API, including tool calls and streaming text deltas. Chat
-Completions remains the default because its message list maps one-to-one
-onto the harness conversation (system / user / assistant `tool_calls` / tool
-results) and its streaming chunks carry text deltas plus a final usage
-chunk, matching `Complete` and `CompleteStream` without server-side
-conversation state.
+`agent.Model` over Chat Completions or the Responses API, including tool
+calls and streaming text deltas. Empty models and `DefaultModel` use
+stateless Responses; other named models use Chat Completions unless
+`WithResponsesAPI()` is passed.
 
 Provider connectors are packages inside the agent module with the same
 shape — `New(apiKey, model, opts...)` returning an `agent.Model` —
@@ -36,11 +33,23 @@ harness, e := agent.New(model,
 )
 result, e := harness.RunSession(ctx, sessionID, input)
 ```
-- An empty model uses `DefaultModel` (`gpt-5.4-mini`, which defaults
-  to no reasoning effort so Chat Completions tool calls work without
-  extra options). Name a model explicitly for a stronger or reasoning
-  model, and in production generally: any default will eventually be
-  retired by the provider.
+- An empty or whitespace-only model uses `DefaultModel` (`gpt-6.2-sol`)
+  through Responses. Passing `openai.DefaultModel` or the literal
+  `"gpt-6.2-sol"` (also with surrounding whitespace) selects the same API
+  and model, so tool calls keep working. Other named models, including
+  `"gpt-5.4-mini"`, keep Chat Completions unless `WithResponsesAPI()` is passed.
+- With `WithBaseURL`, default callers need an endpoint supporting Responses
+  and `gpt-6.2-sol`. An endpoint offering that model only through Chat
+  Completions will no longer work with this selection. Otherwise, name
+  another model supported by your endpoint.
+- `WithTemperature` and `WithReasoningEffort("none")` are still sent as
+  configured, but OpenAI's [model guide](https://developers.openai.com/api/docs/guides/latest-model/gpt-6.2-astra)
+  says `gpt-6.2-sol` does not accept them. Leave temperature unset and use
+  a supported reasoning effort, such as `"low"`, or leave effort unset.
+- Reasoning tokens count toward `WithMaxTokens` (default 4096), leaving
+  fewer tokens for visible output. See the [reasoning guide](https://developers.openai.com/api/docs/guides/reasoning).
+- Memory implementations must keep `agent.Message.ProviderData` to replay
+  reasoning and message phases across Responses calls.
 - Options: `WithMaxTokens` (default 4096, sent as
   `max_completion_tokens` in Chat mode, `max_output_tokens` in Responses),
   `WithResponsesAPI`, `WithTemperature`,
@@ -57,7 +66,7 @@ result, e := harness.RunSession(ctx, sessionID, input)
 - Tool results: Chat Completions tool messages have no `is_error`
   flag, so a failed tool's error text is sent as the tool content.
 
-## Responses API (opt-in)
+## Responses API
 
 ```go
 model, err := openai.New("", "gpt-6.2-astra",
@@ -95,7 +104,7 @@ Sol require Responses for tool calls, reject reasoning effort `"none"`,
 and require omitting `temperature` and `top_p`. Leave temperature unset
 for those models; an explicit temperature is still sent, so the provider
 can reject it. Consult the [model guide](https://developers.openai.com/api/docs/guides/latest-model/gpt-6.2-astra)
-for your chosen model. `DefaultModel` is unchanged.
+for your chosen model.
 
 Text and refusal deltas reach `onDelta`; its error stops and closes the
 stream. The terminal event supplies the final response and usage. An empty

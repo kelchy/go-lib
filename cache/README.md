@@ -26,9 +26,28 @@ cfg, err := c.Get(ctx, tenantID)
   reload fails.
 - **Periodic** serves every read from the cache while a caller-owned
   `Run` loop bulk-refreshes every `Config.Every` via `LoadAll`. A
-  failed refresh keeps the last good copy, and a refresh never undoes
-  a newer local `Set` or `Delete` it raced with. `Load` is optional
-  and loads a single missing key.
+  successful refresh is additive by default: keys absent from the
+  returned set are kept. Set `Config.ReplaceOnRefresh` when
+  `LoadAll` returns the whole set (an allow-list or membership
+  set): a successful refresh then removes keys this cache stored
+  that are no longer returned, so a deleted record stops being
+  served. Leave it off when callers `Set` keys outside `LoadAll`'s
+  set and expect them to survive a refresh. A failed refresh keeps
+  the last good copy, and a refresh never undoes a newer local
+  `Set` or `Delete` it raced with. With a store shared by several
+  caches (for example Redis), a key is removed only by the cache
+  that stored it; a replica that never stored a key will not
+  remove it. `Load`
+  is optional and loads a single missing key.
+
+`MissTTL` is opt-in negative caching: when `Load` returns an error
+matching `Config.NotFound`, the miss is remembered for `MissTTL` and
+repeated `Get`s return that error without calling `Load` again.
+Zero (the default) remembers nothing. A `Set`, a `Delete`, a
+successful load, or a refresh returning the key clears the
+remembered miss; other load errors are never remembered. The miss
+memory is bounded (1024 keys, oldest dropped first), so unknown
+keys cannot grow it without limit.
 
 `MaxStale` bounds how old a kept answer may be when it is served
 after a failed load, in Fallback mode and in TTL mode with
@@ -37,10 +56,16 @@ load's error is returned instead, so a long outage does not keep
 acting on old answers. Zero (the default) means no bound.
 
 Concurrent loads of the same key collapse into one (singleflight).
-`Timeout` bounds one load separate from the caller's context, so a
-hung source falls back quickly. The cache starts no goroutines of its
-own; background work happens only in `Run`, which stops when its
-context is cancelled.
+The load runs in its own goroutine, detached from every caller's
+context: a caller whose context ends returns at once, leader
+included, while the load carries on for the others and still stores
+its result. `Timeout` bounds that detached load separate from the
+caller's context, so a hung source falls back quickly, and with
+`Timeout` set the load finishes within it even after every caller
+has left. Without `Timeout`, the load is cancelled once no caller
+is waiting on it any more, so a `Load` that only stops on
+cancellation cannot run forever. Background refresh happens only
+in `Run`, which stops when its context is cancelled.
 
 `Ready` reports whether the cache can serve: an optional `Probe`
 answers, or there is something cached to fall back on, or a load or
@@ -48,7 +73,13 @@ refresh has already succeeded.
 
 ## Storage
 
-In memory by default, per process, no dependencies. For a cache
+In memory by default, per process, no dependencies. The default
+store is unbounded unless `Config.MaxEntries` is set: setting a new
+key into a full store first drops entries past their usefulness
+(older than the mode's TTL or `MaxStale`), then the oldest by
+`StoredAt`, freeing only what that `Set` needs. Zero (the default)
+keeps today's unbounded store. A custom `Store` is unaffected by
+`MaxEntries`; the Redis store relies on Redis eviction. For a cache
 shared by all replicas, use the `redisstore` sub-package:
 
 ```go
@@ -69,6 +100,8 @@ refreshes emit `cache.load` / `cache.refresh` spans and a
 `cache.load.duration` histogram; every request counts into
 `cache.requests` with `cache.mode` and `cache.result`
 (`hit`, `load`, `fallback`, `stale_refused`, `not_found`,
-`load_error`, `miss`, `refresh`, `refresh_error`, `store_error`)
+`miss_cached`, `evicted`, `load_error`, `miss`, `refresh`,
+`refresh_error`,
+`store_error`)
 attributes. Keys and
 values are never recorded.

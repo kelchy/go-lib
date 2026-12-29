@@ -142,7 +142,8 @@ harness, e := agent.New(model,
   signature with the first unsigned tool call of a turn — another
   provider's call, or one stored before signatures were carried — and
   Anthropic renames repeated tool-call IDs from other providers, with
-  their results. `agent/openai` additionally offers `WithResponsesAPI()`
+  their results. `agent/openai` uses Responses for its default `gpt-6.2-sol`
+  (including when named explicitly), and offers `WithResponsesAPI()`
   for compatible Responses endpoints. It replays reasoning and message
   phases from `Message.ProviderData` only for matching models, endpoint
   hosts and unedited text/tool calls; other connectors ignore that field.

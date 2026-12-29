@@ -1,4 +1,4 @@
-//v0.1.1
+//v0.3.0
 module github.com/kelchy/go-lib/cache
 
 go 1.27.0
