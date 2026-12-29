@@ -118,3 +118,27 @@ router.Get("/metrics", obs.PrometheusHandler().ServeHTTP)
   `WithPrometheus`, so mounting it unconditionally is safe. Only this
   module gains the Prometheus exporter dependency; core and http
   modules import neither OpenTelemetry nor Prometheus.
+
+## Export errors
+
+```go
+obs, err := otel.NewWithOptions(ctx, endpoint,
+        otel.WithExportErrorHandler(func(err error) {
+                log.Printf("telemetry export failed: %v", err)
+        }),
+)
+```
+
+The example uses the standard library `log` package. Handle `err` before using
+`obs`. The handler runs synchronously once per failed or partially rejected
+trace or metric export. It should return quickly. It may call `Counter`,
+`Histogram` or `Start` on the client, but must not call `Shutdown` or flush the
+same client's providers. It does not cover queue-full span drops or Prometheus
+scrapes. The process-wide OpenTelemetry error handler remains unchanged.
+
+Errors can contain the endpoint URL and collector response body. Avoid
+credentials in URLs and treat the text as sensitive; go-lib never adds exporter
+header values to errors. A collector can still echo sensitive data in its body.
+Nil preserves default behavior. Setting a handler adds only its presence to the
+singleton key: for otherwise identical options, the first client's handler wins,
+even if later calls supply a different function.
