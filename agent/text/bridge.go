@@ -10,7 +10,9 @@ import (
 
 // Bridge pumps messages between channel and session until ctx is
 // done, the channel ends, or the session closes. Inbound messages
-// become user turns; agent replies are written back to the channel.
+// become user turns; agent replies are written back to the channel
+// carrying a copy of the inbound message's Metadata, so the channel
+// can address each reply to its sender.
 // Bridge consumes Events itself — projects that need tool-call or
 // usage events use OnEvent.
 func Bridge(ctx context.Context, channel Channel, session Session, opts ...BridgeOption) error {
@@ -70,13 +72,45 @@ func OnEvent(fn func(Event)) BridgeOption {
 }
 
 // bridgeState tracks in-flight turns so a channel that ends (EOF)
-// still receives replies to messages already accepted.
+// still receives replies to messages already accepted. metadata is
+// a FIFO of inbound message metadata, one entry per pending turn:
+// turns are answered in order, so the front entry belongs to the
+// turn currently producing replies. Attaching it to each reply lets
+// a channel address the reply back to its sender.
 type bridgeState struct {
 	mu        sync.Mutex
 	pending   int
+	metadata  []map[string]string
 	inputDone bool
 	done      chan struct{}
 	once      sync.Once
+}
+
+// replyMetadata returns a copy of the metadata for the turn
+// currently producing replies, or nil when that turn's inbound
+// message carried none (or no turn is in flight).
+func (s *bridgeState) replyMetadata() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.metadata) == 0 || len(s.metadata[0]) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(s.metadata[0]))
+	for k, v := range s.metadata[0] {
+		out[k] = v
+	}
+	return out
+}
+
+// finishTurn records one turn ending, dropping its metadata.
+func (s *bridgeState) finishTurn() {
+	s.mu.Lock()
+	s.pending--
+	if len(s.metadata) > 0 {
+		s.metadata = s.metadata[1:]
+	}
+	s.mu.Unlock()
+	s.check()
 }
 
 func (s *bridgeState) check() {
@@ -105,10 +139,12 @@ func pumpIn(ctx context.Context, channel Channel, session Session, state *bridge
 		}
 		state.mu.Lock()
 		state.pending++
+		state.metadata = append(state.metadata, msg.Metadata)
 		state.mu.Unlock()
 		if err := session.SendText(ctx, msg.Text); err != nil {
 			state.mu.Lock()
 			state.pending--
+			state.metadata = state.metadata[:len(state.metadata)-1]
 			state.mu.Unlock()
 			return err
 		}
@@ -135,19 +171,14 @@ func pumpOut(ctx context.Context, channel Channel, session Session, onEvent func
 		}
 		switch event.Type {
 		case EventAgentMessage:
-			if err := channel.WriteMessage(ctx, Message{Text: event.Text}); err != nil {
+			reply := Message{Text: event.Text, Metadata: state.replyMetadata()}
+			if err := writeReply(ctx, channel, event, reply); err != nil {
 				return err
 			}
 		case EventTurnComplete:
-			state.mu.Lock()
-			state.pending--
-			state.mu.Unlock()
-			state.check()
+			state.finishTurn()
 		case EventError:
-			state.mu.Lock()
-			state.pending--
-			state.mu.Unlock()
-			state.check()
+			state.finishTurn()
 			if event.Err != nil {
 				return event.Err
 			}
@@ -155,4 +186,19 @@ func pumpOut(ctx context.Context, channel Channel, session Session, onEvent func
 			return nil
 		}
 	}
+}
+
+// writeReply writes one reply in the context of the session that
+// produced it, so an observed channel's send joins the turn's
+// trace, while still cancelling with Bridge's own context.
+// Sessions that carry no context fall back to Bridge's.
+func writeReply(ctx context.Context, channel Channel, event Event, reply Message) error {
+	if event.ctx == nil {
+		return channel.WriteMessage(ctx, reply)
+	}
+	writeCtx, cancel := context.WithCancel(event.ctx)
+	stop := context.AfterFunc(ctx, cancel)
+	defer stop()
+	defer cancel()
+	return channel.WriteMessage(writeCtx, reply)
 }

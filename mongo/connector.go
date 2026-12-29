@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/kelchy/go-lib/common"
 	"github.com/kelchy/go-lib/log"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -51,6 +52,19 @@ func New(uri string) (Client, error) {
 // NewContext constructs a client, verifies the URI and database, and pings MongoDB.
 func NewContext(ctx context.Context, uri string) (Client, error) {
 	return newClient(ctx, uri, true)
+}
+
+// Option configures a client at construction.
+type Option func(*config)
+
+type config struct {
+	observer common.Observer
+}
+
+// NewWithOptions constructs and pings a client. Like NewContext, the URI must
+// name a database. Without an observer, no command monitor is installed.
+func NewWithOptions(ctx context.Context, uri string, opts ...Option) (Client, error) {
+	return newClientWithOptions(ctx, uri, true, observerOptions(opts...))
 }
 
 func newClient(ctx context.Context, uri string, requireDatabase bool) (Client, error) {

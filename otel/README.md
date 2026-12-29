@@ -30,6 +30,13 @@ defer obs.Shutdown(ctx)
   `OTEL_SERVICE_NAME` and `OTEL_EXPORTER_OTLP_HEADERS` fallbacks also
   work, and `WithHeaders` merges over both. Traces go to
   `<endpoint>/v1/traces`, metrics to `<endpoint>/v1/metrics`.
+- The resource carries `service.instance.id` defaulting to the
+  hostname (the pod name on Kubernetes), or a generated UUID when the
+  hostname cannot be read, so replicas export separate metric series
+  instead of merging into one. Override it with
+  `WithResourceAttributes(map[string]interface{}{"service.instance.id": "..."})`,
+  `OTEL_SERVICE_INSTANCE_ID`, or a `service.instance.id` entry in
+  `OTEL_RESOURCE_ATTRIBUTES`, in that order.
 - Plug it into packages that accept an observer
 ```
 harness, e := agent.New(model, agent.WithObserver(obs), ...)
@@ -44,8 +51,35 @@ defer span.End()
 obs.Histogram(ctx, "gen_ai.client.token.usage", 128,
         common.StringAttr("gen_ai.token.type", "input"))
 ```
+- `Histogram` picks unit and buckets by name, per the OpenTelemetry
+  semantic conventions: `*.duration` histograms get unit `s` and
+  second-scale buckets (`gen_ai.client.operation.duration` extends to
+  81.92s), and `gen_ai.client.token.usage` gets unit `{token}` and
+  token buckets. Other names keep the SDK defaults.
 - `Tracer(name)` / `Meter(name)` expose the providers for code that wants
   the OpenTelemetry API directly. `WithGlobal()` also installs them as the
   OpenTelemetry globals for third-party instrumentation.
 - `Shutdown` flushes, stops the providers and clears the singleton cache;
   call it on exit.
+- Or expose metrics for Prometheus-style scraping instead of (or as
+  well as) pushing them. `WithPrometheus()` makes the endpoint
+  optional; mount the handler and a scraper such as Grafana Alloy or
+  Prometheus polls it. Scraping is metrics-only — traces still push
+  over OTLP to the endpoint (point it at Alloy's OTLP receiver), and
+  with no endpoint spans are created but not exported. With an
+  endpoint, metrics both push and scrape.
+```
+obs, e := otel.NewWithOptions(ctx, "",
+        otel.WithServiceName("support-agent"),
+        otel.WithPrometheus(),
+)
+router.SetObserver(obs)
+router.SetLogSkipPath([]string{"/", "/metrics"})
+router.Get("/metrics", obs.PrometheusHandler().ServeHTTP)
+```
+  The handler serves the Prometheus text exposition format (the open
+  format Prometheus defined and OpenMetrics standardised) from a
+  private registry, and 404s if the client was not constructed
+  `WithPrometheus`, so mounting it unconditionally is safe. Only this
+  module gains the Prometheus exporter dependency; core and http
+  modules import neither OpenTelemetry nor Prometheus.

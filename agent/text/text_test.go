@@ -175,6 +175,35 @@ func TestBridge(t *testing.T) {
 	if len(ch.out) != 1 || ch.out[0].Text != "echo: hi" {
 		t.Fatalf("out %+v seen %v", ch.out, seen)
 	}
+	// EOF drain still delivers the reply, addressed to its sender.
+	if ch.out[0].Metadata["sender"] != "+1" {
+		t.Fatalf("reply metadata %+v", ch.out[0].Metadata)
+	}
+}
+
+func TestBridgeMetadataMultipleSenders(t *testing.T) {
+	s := session(t, fakeModel{})
+	defer func() { _ = s.Close() }()
+	ch := &fakeChannel{in: []Message{
+		{Text: "one", Metadata: map[string]string{"sender": "+1", "line": "a"}},
+		{Text: "two", Metadata: map[string]string{"sender": "+2", "line": "b"}},
+		{Text: "three"},
+	}, readErr: io.EOF}
+	if err := Bridge(context.Background(), ch, s); err != nil {
+		t.Fatal(err)
+	}
+	if len(ch.out) != 3 {
+		t.Fatalf("out %+v", ch.out)
+	}
+	if ch.out[0].Text != "echo: one" || ch.out[0].Metadata["sender"] != "+1" || ch.out[0].Metadata["line"] != "a" {
+		t.Fatalf("reply 0 %+v", ch.out[0])
+	}
+	if ch.out[1].Text != "echo: two" || ch.out[1].Metadata["sender"] != "+2" || ch.out[1].Metadata["line"] != "b" {
+		t.Fatalf("reply 1 %+v", ch.out[1])
+	}
+	if ch.out[2].Text != "echo: three" || ch.out[2].Metadata != nil {
+		t.Fatalf("reply 2 %+v", ch.out[2])
+	}
 }
 
 func TestBridgeErrors(t *testing.T) {
@@ -327,5 +356,15 @@ func TestBridgeBlankMessage(t *testing.T) {
 	}
 	if len(ch.out) != 1 || ch.out[0].Text != "echo: hi" {
 		t.Fatalf("out %+v", ch.out)
+	}
+}
+
+func TestSendTextQueueFullClosed(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s := &pipelineSession{queue: make(chan turn, 1), ctx: ctx}
+	s.queue <- turn{text: "full"}
+	if err := s.SendText(context.Background(), "hi"); err == nil {
+		t.Fatal("send on closed full queue accepted")
 	}
 }
