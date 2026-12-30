@@ -1,4 +1,4 @@
-//v0.6.0
+//v0.7.0
 module github.com/kelchy/go-lib/http/server
 
 require (
