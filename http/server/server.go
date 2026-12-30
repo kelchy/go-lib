@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"net/netip"
 
@@ -44,6 +45,24 @@ func New(origins []string, headers []string) (*Router, error) {
 
 // Options takes in the options for NewWithOptions
 type Options struct {
+	// OuterMiddlewares run before CORS, client IP resolution and request
+	// logging, spans and recovery, in order (first outermost). Nil or empty
+	// keeps the defaults; a nil entry is an error. Use Engine.Use for ordinary
+	// middleware.
+	//
+	// A panic here is outside this package's recovery: this package neither
+	// logs it nor turns it into a 500. Before a response is written, net/http
+	// closes HTTP/1.1 connections or resets HTTP/2 streams; it logs the panic
+	// unless it is http.ErrAbortHandler. Inner handler panics are already
+	// recovered by the built-in middleware.
+	//
+	// ClientIP is not available yet. Changing RemoteAddr or forwarding headers
+	// affects client IP and trace-source trust; never use untrusted input for
+	// those changes. Answering without calling next skips the built-ins:
+	// no CORS headers, request log or span. A span in the context passed to next
+	// becomes the parent unless the observer's trusted incoming trace-header
+	// extraction replaces it (see TrustedTraceSources).
+	OuterMiddlewares []func(http.Handler) http.Handler
 	// Cors configures CORS; nil means the New defaults.
 	Cors *CorsOptions
 	// TrustedProxies declares the reverse proxies in front of this
@@ -87,6 +106,11 @@ func NewWithOptions(options *Options) (*Router, error) {
 	if options == nil {
 		options = &Options{}
 	}
+	for i, middleware := range options.OuterMiddlewares {
+		if middleware == nil {
+			return &rtr, fmt.Errorf("OuterMiddlewares[%d] must not be nil", i)
+		}
+	}
 	corsOptions := options.Cors
 	if corsOptions == nil {
 		corsOptions = &CorsOptions{}
@@ -126,6 +150,7 @@ func NewWithOptions(options *Options) (*Router, error) {
 		headers = append(headers, allowedDefault...)
 	}
 	rtr.Engine = chi.NewRouter()
+	rtr.Engine.Use(options.OuterMiddlewares...)
 	rtr.Engine.Use(cors.Handler(cors.Options{
 		AllowOriginFunc:  corsOptions.AllowedOriginFunc,
 		AllowedOrigins:   origins,

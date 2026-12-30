@@ -25,6 +25,69 @@
         rtr.Run("h2c", ":8080")
 ```
 
+### Middleware before the built-ins
+
+Use `Options.OuterMiddlewares` to prepare request context before observation
+starts, or set response headers before CORS. Entries run in order, first outermost,
+on every request, including CORS preflight, 404 and 405. Nil or empty keeps the
+existing behavior. A nil entry returns a constructor error naming its zero-based
+index. Ordinary middleware still belongs in `rtr.Engine.Use`.
+
+These middlewares run outside this package's recovery. A panic in one is not
+logged or turned into a 500 by this package. In a `net/http` listener, before any
+response is written, an ordinary panic closes the HTTP/1.1 connection or resets
+the HTTP/2 stream with `INTERNAL_ERROR`, and `net/http` logs it. Panicking with
+`http.ErrAbortHandler` has the same connection/stream behavior without that log.
+A panic from an inner handler is already recovered by the built-in middleware.
+
+`ClientIP` is not available yet. Changing `RemoteAddr` or forwarding headers here
+affects the resolved client IP and trace-source trust; do not make those changes
+from untrusted input. If a middleware answers without calling `next`, the
+built-ins do not run: no CORS headers, request log or span.
+
+A span already in the context passed to `next` becomes the request span's parent,
+unless the observer's extraction of trusted incoming trace headers replaces it.
+`startSpan` performs that extraction before starting the span. Dropped incoming
+headers leave the supplied context intact (see Observability below).
+
+```go
+package main
+
+import (
+    "context"
+    "log"
+    "net/http"
+
+    "github.com/kelchy/go-lib/http/server"
+)
+
+type requestIDKey struct{}
+
+func main() {
+    rtr, err := server.NewWithOptions(&server.Options{
+        OuterMiddlewares: []func(http.Handler) http.Handler{
+            func(next http.Handler) http.Handler {
+                return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+                    ctx := context.WithValue(r.Context(), requestIDKey{}, r.Header.Get("X-Request-ID"))
+                    w.Header().Set("X-Service", "api")
+                    next.ServeHTTP(w, r.WithContext(ctx))
+                })
+            },
+        },
+    })
+    if err != nil {
+        log.Fatal(err)
+    }
+    rtr.Get("/welcome", func(w http.ResponseWriter, r *http.Request) {
+        requestID, _ := r.Context().Value(requestIDKey{}).(string)
+        server.JSON(w, r, map[string]string{"request_id": requestID})
+    })
+    if err := rtr.RunContext(context.Background(), "http", ":8080"); err != nil {
+        log.Fatal(err)
+    }
+}
+```
+
 ### Graceful shutdown
 
 `Run` and `RunS` stop on SIGINT or SIGTERM and shut down gracefully: in-flight requests get up
