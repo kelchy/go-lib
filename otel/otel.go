@@ -61,21 +61,24 @@ type Client struct {
 
 	mu         sync.Mutex
 	histograms map[string]metric.Float64Histogram
+	counters   map[string]metric.Int64Counter
 	closed     bool
 }
 
 var _ common.Observer = (*Client)(nil)
+var _ common.CounterObserver = (*Client)(nil)
 
 type config struct {
-	serviceName    string
-	serviceVersion string
-	instanceID     string
-	headers        map[string]string
-	sampleRatio    float64
-	resourceAttrs  map[string]interface{}
-	logType        string
-	global         bool
-	prometheus     bool
+	exportErrorHandler func(error)
+	serviceName        string
+	serviceVersion     string
+	instanceID         string
+	headers            map[string]string
+	sampleRatio        float64
+	resourceAttrs      map[string]interface{}
+	logType            string
+	global             bool
+	prometheus         bool
 }
 
 // Option configures a Client at construction.
@@ -248,6 +251,10 @@ func build(ctx context.Context, endpoint string, cfg config, l log.Log, key stri
 		if err != nil {
 			return nil, err
 		}
+		if cfg.exportErrorHandler != nil {
+			traceExporter = traceErrorExporter{traceExporter, cfg.exportErrorHandler}
+			metricExporter = metricErrorExporter{metricExporter, cfg.exportErrorHandler}
+		}
 		readers = append(readers, sdkmetric.NewPeriodicReader(metricExporter))
 	}
 	if cfg.prometheus {
@@ -291,6 +298,7 @@ func build(ctx context.Context, endpoint string, cfg config, l log.Log, key stri
 		log:            l,
 		key:            key,
 		histograms:     map[string]metric.Float64Histogram{},
+		counters:       map[string]metric.Int64Counter{},
 	}, nil
 }
 
@@ -387,6 +395,9 @@ func mergeHeaders(optionHeaders map[string]string) (map[string]string, error) {
 
 func cacheKey(endpoint string, cfg config) string {
 	var b strings.Builder
+	if cfg.exportErrorHandler != nil {
+		b.WriteString("export-error-handler|")
+	}
 	fmt.Fprintf(&b, "%s|%s|%s|%s|%g|%t|%t", endpoint, cfg.serviceName, cfg.serviceVersion, cfg.instanceID, cfg.sampleRatio, cfg.global, cfg.prometheus)
 	for _, k := range sortedKeys(cfg.headers) {
 		fmt.Fprintf(&b, "|h:%s=%s", k, cfg.headers[k])
@@ -441,15 +452,45 @@ func (c *Client) Meter(name string) metric.Meter {
 // Start begins a span. The reserved common.SpanKindAttr attribute selects
 // the span kind and is not recorded. ctx can be nil.
 func (c *Client) Start(ctx context.Context, name string, attrs ...common.Attr) (context.Context, common.Span) {
+	return c.startSpan(ctx, name, attrs)
+}
+
+// StartRoot begins a new trace even if ctx carries a local or remote span.
+// The client's sample ratio applies independently of the parent. Cancellation,
+// deadlines and context values (including baggage) still propagate as in Start.
+func (c *Client) StartRoot(ctx context.Context, name string, attrs ...common.Attr) (context.Context, common.Span) {
+	return c.startSpan(ctx, name, attrs, trace.WithNewRoot())
+}
+
+func (c *Client) startSpan(ctx context.Context, name string, attrs []common.Attr, opts ...trace.SpanStartOption) (context.Context, common.Span) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	kvs, kind := toKeyValues(attrs)
-	ctx, span := c.tracer.Start(ctx, name,
-		trace.WithSpanKind(kind),
-		trace.WithAttributes(kvs...),
-	)
+	opts = append(opts, trace.WithSpanKind(kind), trace.WithAttributes(kvs...))
+	ctx, span := c.tracer.Start(ctx, name, opts...)
 	return ctx, &spanWrapper{span: span}
+}
+
+// IsRecording reports whether the current span accepts new data. A remote
+// parent or an ended span can still have a sampled flag in TraceContext.
+// A nil context or one without a span returns false.
+func IsRecording(ctx context.Context) bool {
+	return trace.SpanFromContext(ctx).IsRecording()
+}
+
+// TraceContext returns the lowercase hex trace and span IDs and sampled flag
+// of the span in ctx. Nil contexts and invalid span contexts return empty IDs
+// and false. After Extract, before Start, these are the remote caller's IDs.
+func TraceContext(ctx context.Context) (traceID, spanID string, sampled bool) {
+	if ctx == nil {
+		return "", "", false
+	}
+	sc := trace.SpanContextFromContext(ctx)
+	if !sc.IsValid() {
+		return "", "", false
+	}
+	return sc.TraceID().String(), sc.SpanID().String(), sc.IsSampled()
 }
 
 // Histogram buckets follow the OpenTelemetry semantic conventions for
@@ -514,6 +555,32 @@ func (c *Client) Histogram(ctx context.Context, name string, value float64, attr
 	c.mu.Unlock()
 	kvs, _ := toKeyValues(attrs)
 	instrument.Record(ctx, value, metric.WithAttributes(kvs...))
+}
+
+// Counter adds a nonnegative value to a named integer counter. Negative
+// values are ignored; zero is allowed. ctx can be nil.
+func (c *Client) Counter(ctx context.Context, name string, value int64, attrs ...common.Attr) {
+	if value < 0 {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.mu.Lock()
+	instrument, ok := c.counters[name]
+	if !ok {
+		created, err := c.meter.Int64Counter(name)
+		if err != nil {
+			c.mu.Unlock()
+			c.log.Error("OTEL_COUNTER", err)
+			return
+		}
+		instrument = created
+		c.counters[name] = instrument
+	}
+	c.mu.Unlock()
+	kvs, _ := toKeyValues(attrs)
+	instrument.Add(ctx, value, metric.WithAttributes(kvs...))
 }
 
 // Shutdown flushes and stops the providers and removes the singleton from

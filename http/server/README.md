@@ -31,6 +31,14 @@
 to 10 seconds to finish, and the call returns nil. Use `RunContext` / `RunSContext` to stop on
 your own context instead.
 
+After the shutdown timeout, remaining requests are cancelled and their connections are
+closed. The server does not wait for handlers to return; a handler that ignores its
+request context can still be running. Handlers should respect the request context.
+
+Hijacked connections, such as websockets, are not closed or waited for. Their request
+contexts are cancelled after a shutdown timeout, but remain unchanged after a clean
+shutdown. The handler owns closing these connections.
+
 ```
 	// on stop, report draining, wait 5s for the load balancer to stop sending, then give
 	// in-flight requests up to 20s
