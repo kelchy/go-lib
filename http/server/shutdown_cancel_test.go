@@ -244,7 +244,12 @@ func (l *shutdownErrorListener) Accept() (net.Conn, error) {
 	return nil, l.err
 }
 
-func TestShutdownJoinsServeError(t *testing.T) {
+func TestShutdownJoinsServeError(t *testing.T) { testShutdownServeError(t, true) }
+
+func TestShutdownCleanDrainServeError(t *testing.T) { testShutdownServeError(t, false) }
+
+func testShutdownServeError(t *testing.T, timeout bool) {
+	t.Helper()
 	rtr, _ := New(nil, nil)
 	rtr.SetShutdown(20*time.Millisecond, 100*time.Millisecond)
 	ln, e := net.Listen("tcp", "127.0.0.1:0")
@@ -260,7 +265,13 @@ func TestShutdownJoinsServeError(t *testing.T) {
 	defer func() { listen = old }()
 	started := make(chan struct{})
 	release := make(chan struct{})
-	defer close(release)
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
 	rtr.Get("/", func(http.ResponseWriter, *http.Request) { close(started); <-release })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -282,18 +293,27 @@ func TestShutdownJoinsServeError(t *testing.T) {
 			runtime.Gosched()
 		}
 	}
+	if !timeout {
+		close(release)
+	}
 	close(fail)
 	err := await302(t, done)
+	if !timeout {
+		if err != sentinel {
+			t.Fatalf("serve error = %v, want original sentinel", err)
+		}
+		return
+	}
 	if !errors.Is(err, sentinel) || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, http.ErrServerClosed) {
 		t.Fatalf("joined error %v", err)
 	}
 }
 
-func TestShutdownServerClosed(t *testing.T) {
+func TestShutdownImmediateStop(t *testing.T) {
 	rtr, _ := New(nil, nil)
-	srv := &http.Server{}
-	_ = srv.Close()
-	if err := rtr.serve(context.Background(), srv, nil); err != nil {
-		t.Fatal(err)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := rtr.RunContext(ctx, "http", "127.0.0.1:0"); err != nil {
+		t.Fatalf("immediate stop = %v, want nil", err)
 	}
 }

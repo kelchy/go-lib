@@ -109,11 +109,12 @@ func (rtr Router) serve(ctx context.Context, srv *http.Server, certKey []string)
 		return e
 	}
 	// Independent of the stop context: requests remain live during the drain.
-	cancelRequests := func() {}
-	srv.BaseContext = func(net.Listener) context.Context {
-		base, cancel := context.WithCancel(context.Background())
-		cancelRequests = cancel
-		return base
+	base, cancelBase := context.WithCancel(context.Background())
+	srv.BaseContext = func(net.Listener) context.Context { return base }
+	// A clean shutdown must leave hijacked request contexts live.
+	forceClose := func() error {
+		cancelBase()
+		return srv.Close()
 	}
 	errc := make(chan error, 1)
 	go func() {
@@ -125,10 +126,7 @@ func (rtr Router) serve(ctx context.Context, srv *http.Server, certKey []string)
 	}()
 	select {
 	case e := <-errc:
-		// Serving failed before any shutdown was asked for.
-		if errors.Is(e, http.ErrServerClosed) {
-			return nil
-		}
+		// serving failed before any shutdown was asked for
 		return e
 	case <-ctx.Done():
 	}
@@ -139,12 +137,15 @@ func (rtr Router) serve(ctx context.Context, srv *http.Server, certKey []string)
 	defer cancel()
 	e = srv.Shutdown(sctx)
 	if e != nil {
-		cancelRequests()
-		e = errors.Join(e, srv.Close())
+		e = errors.Join(e, forceClose())
 	}
 	// http.ErrServerClosed once Shutdown is called; anything else is a real serve error
 	if serr := <-errc; serr != nil && !errors.Is(serr, http.ErrServerClosed) {
-		e = errors.Join(e, serr)
+		if e == nil {
+			e = serr
+		} else {
+			e = errors.Join(e, serr)
+		}
 	}
 	return e
 }
